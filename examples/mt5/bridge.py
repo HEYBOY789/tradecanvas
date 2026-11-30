@@ -54,6 +54,7 @@ def browser_assets():
         "worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
     assets = {'/': ('text/html; charset=utf-8', index)}
+    assets['/favicon.ico'] = ('image/x-icon', (ROOT / 'favicon.ico').read_bytes())
     assets['/supertrend-pine.js'] = (MODULE, (ROOT / 'supertrend-pine.js').read_bytes())
     for name in ('pivot-volume-profile.js', 'pivot-volume-profile-model.js',
                  'fixed-range-profile.js', 'fixed-range-profile-model.js'):
@@ -326,7 +327,7 @@ class ChartHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json(HTTPStatus.OK, data)
         else:
-            self.send_error(HTTPStatus.NOT_FOUND)
+            self.send_not_found(request.path)
 
     def do_POST(self):
         if not self.valid_host():
@@ -351,7 +352,7 @@ class ChartHandler(BaseHTTPRequestHandler):
         if not self.trading_auth():
             return
         if path not in ('/api/trading/check', '/api/trading/execute', '/api/trading/estimate'):
-            self.send_error(HTTPStatus.NOT_FOUND)
+            self.send_not_found(path)
             return
         try:
             length = int(self.headers.get('Content-Length', '0'))
@@ -365,6 +366,10 @@ class ChartHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.OK, method(command))
         except (ValueError, RuntimeError) as error:
             self.send_json(HTTPStatus.BAD_REQUEST, dict(error=str(error)))
+
+    def send_not_found(self, path):
+        self.log_message('%s %r -> 404', self.command, path[:256])
+        self.send_body(HTTPStatus.NOT_FOUND, 'text/plain; charset=utf-8', b'Not Found\n')
 
     def send_json(self, status, data):
         self.send_body(status, 'application/json; charset=utf-8',
