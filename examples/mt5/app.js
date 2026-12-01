@@ -11,6 +11,7 @@ import { createMt5Trading } from './mt5-trading.js';
 import { supertrendAlertItems, supertrendPine } from './supertrend-pine.js';
 import { installPivotVolumeProfile, pivotVolumeAlertItems } from './pivot-volume-profile.js';
 import { installFixedRangeColorFields, installFixedRangeProfile } from './fixed-range-profile.js';
+import { autoChartPatterns, autoPatternAlertItems } from './auto-chart-patterns.js';
 
 const status = document.getElementById('status');
 const refreshInterval = 1000;
@@ -172,7 +173,7 @@ async function start() {
       get feed() { return connection().feed; },
       timeframe,
       indicatorMenuItems: context => [...connection().sessions.menuItems(context), ...supertrendAlertItems(cell.widget, context),
-        ...pivotVolumeAlertItems(cell.widget, context)],
+        ...pivotVolumeAlertItems(cell.widget, context), ...autoPatternAlertItems(cell.widget, context)],
       onSymbolChange: () => trading.symbolChanged(),
       drawingMenuItems: context => trading.drawingMenuItems(cell.widget, context),
       chartMenuItems: context => [...priceAlertMenuItems(cell.widget, context), ...trading.chartMenuItems(cell.widget, context)],
@@ -192,7 +193,7 @@ async function start() {
     intervalTyping: false,
     locale: 'vi',
     theme: 'dark',
-    plugins: [{ kind: 'indicator', plugin: supertrendPine }],
+    plugins: [{ kind: 'indicator', plugin: supertrendPine }, { kind: 'indicator', plugin: autoChartPatterns }],
     trading: true,
     accountPanel: false,
     persistSettings: true,
