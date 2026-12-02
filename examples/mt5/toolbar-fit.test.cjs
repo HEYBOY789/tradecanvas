@@ -8,6 +8,7 @@ test('two charts keep their toolbar mode stable around the pinned interval fit t
   try {
     const page = await browser.newPage({ viewport: { width: 1920, height: 920 } });
     await mockMarket(page);
+    await page.route('**/api/layouts**', route => route.fulfill({ json: { layouts: [], generation: 0, storeId: 'toolbar-fit' } }));
     await page.addInitScript(() => {
       localStorage.setItem('tcw:tf-favorites', JSON.stringify(['1m', '15m', '1h', '4h', '1d', '1w', '1M']));
     });
