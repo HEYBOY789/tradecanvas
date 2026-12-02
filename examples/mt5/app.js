@@ -28,6 +28,20 @@ function showStatus(message, connected = false) {
   status.dataset.connected = connected;
 }
 
+function stabilizeIntervalToolbar(widget) {
+  const toolbar = widget.toolbar;
+  const bar = widget.root.querySelector(':scope > .tcw-toolbar');
+  if (!bar || !toolbar) return;
+  const fit = toolbar.fit.bind(toolbar);
+  toolbar.fit = () => {
+    // When reopening the pinned strip, measure it with a little spare room.
+    // Near the cutover, small width changes would otherwise toggle it back.
+    if (bar.classList.contains('tcw-toolbar--icons')) bar.setAttribute('data-mt5-interval-fit', '');
+    try { fit(); }
+    finally { bar.removeAttribute('data-mt5-interval-fit'); }
+  };
+}
+
 function priceAlertMenuItems(widget, { area, price }) {
   if (!widget || !Number.isFinite(price) || (area !== 'plot' && area !== 'priceAxis')) return [];
   const chart = widget.getChart();
@@ -214,6 +228,7 @@ async function start() {
     onChartAdd(widget, index) {
       const cell = cells[index];
       cell.widget = widget;
+      stabilizeIntervalToolbar(widget);
       const { cvd, close, sessions } = cell.connect();
       const closeTrading = trading.attach(widget, () => grid?.setActive(index), index);
       const closePivotProfile = installPivotVolumeProfile(widget);
