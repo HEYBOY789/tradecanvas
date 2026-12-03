@@ -60,7 +60,7 @@ def browser_assets():
                  'fixed-range-profile.js', 'fixed-range-profile-model.js',
                  'auto-chart-patterns.js', 'auto-chart-patterns-model.js'):
         assets[f'/{name}'] = (MODULE, (ROOT / name).read_bytes())
-    for name in ('app.js', 'session-levels.js', 'session-settings.js', 'session-seasons.js', 'cvd.js', 'pane-scale.js', 'pane-crosshair.js', 'layout-persistence.js', 'layout-transfer.js', 'mt5-trading.js', 'shared-layouts.js', 'order-model.js', 'order-projection.js', 'order-gestures.js', 'order-ticket.js', 'order-rules.js', 'order-time.js', 'chart-preferences.js', 'expiry-chart.js', 'order-display.js', 'order-label-layout.js', 'quote-lines.js'):
+    for name in ('app.js', 'chart-grid-controls.js', 'session-levels.js', 'session-settings.js', 'session-seasons.js', 'cvd.js', 'pane-scale.js', 'pane-crosshair.js', 'layout-persistence.js', 'layout-transfer.js', 'mt5-trading.js', 'shared-layouts.js', 'order-model.js', 'order-projection.js', 'order-gestures.js', 'order-ticket.js', 'order-rules.js', 'order-time.js', 'chart-preferences.js', 'expiry-chart.js', 'order-display.js', 'order-label-layout.js', 'quote-lines.js'):
         assets[f'/{name}'] = (MODULE, (ROOT / name).read_bytes())
     assets['/order-ticket.css'] = ('text/css; charset=utf-8', (ROOT / 'order-ticket.css').read_bytes())
     for name in LIBRARIES:

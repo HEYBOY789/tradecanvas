@@ -79,9 +79,14 @@
     .mt5-layout-sync { gap: 8px; font-size: 11px; color: #79d7b7; }
     #mt5-layout-sync[data-error="true"] { color: #f5c478; }
     .tcw-drawing-settings input.mt5-profile-color { width: 44px; padding: 3px; cursor: pointer; }
-    .tcw-toolbar[data-mt5-interval-fit]:not(.tcw-toolbar--icons) {
-      padding-inline-end: calc(var(--tcw-bar-pad) + 12px);
+    #chart .tcw-toolbar[data-mt5-grid-toolbar].tcw-toolbar--tf-menu > .tcw-tf-group {
+      display: flex;
+      min-width: 0;
+      padding-inline: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
+    .tcw-toolbar[data-mt5-grid-toolbar] > .tcw-tf-group > button { flex: none; }
   </style>
   <script type="importmap">{"imports":{"@tradecanvas/chart/widget":"/vendor/chart/widget/index.js","@tradecanvas/core":"/vendor/core/index.js","@tradecanvas/commons":"/vendor/commons/index.js"}}</script>
   <script type="module" src="/app.js"></script>

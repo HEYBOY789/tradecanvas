@@ -12,6 +12,7 @@ import { supertrendAlertItems, supertrendPine } from './supertrend-pine.js';
 import { installPivotVolumeProfile, pivotVolumeAlertItems } from './pivot-volume-profile.js';
 import { installFixedRangeColorFields, installFixedRangeProfile } from './fixed-range-profile.js';
 import { autoChartPatterns, autoPatternAlertItems } from './auto-chart-patterns.js';
+import { createGridControls } from './chart-grid-controls.js';
 
 const status = document.getElementById('status');
 const refreshInterval = 1000;
@@ -26,20 +27,6 @@ function showAlert(message) {
 function showStatus(message, connected = false) {
   status.textContent = message;
   status.dataset.connected = connected;
-}
-
-function stabilizeIntervalToolbar(widget) {
-  const toolbar = widget.toolbar;
-  const bar = widget.root.querySelector(':scope > .tcw-toolbar');
-  if (!bar || !toolbar) return;
-  const fit = toolbar.fit.bind(toolbar);
-  toolbar.fit = () => {
-    // When reopening the pinned strip, measure it with a little spare room.
-    // Near the cutover, small width changes would otherwise toggle it back.
-    if (bar.classList.contains('tcw-toolbar--icons')) bar.setAttribute('data-mt5-interval-fit', '');
-    try { fit(); }
-    finally { bar.removeAttribute('data-mt5-interval-fit'); }
-  };
 }
 
 function priceAlertMenuItems(widget, { area, price }) {
@@ -217,6 +204,7 @@ async function start() {
   };
   const linkCrosshair = createGridPriceLink(() => grid);
   const layoutStorage = await mt5LayoutStorage();
+  const gridControls = createGridControls();
   grid = new ChartWidgetGrid(document.getElementById('chart'), {
     layout: '1x1', sync: { symbol: true },
     widget: widgetOptions, cells: cells.map(cell => cell.options),
@@ -228,7 +216,7 @@ async function start() {
     onChartAdd(widget, index) {
       const cell = cells[index];
       cell.widget = widget;
-      stabilizeIntervalToolbar(widget);
+      const stopGridControls = gridControls.add(widget);
       const { cvd, close, sessions } = cell.connect();
       const closeTrading = trading.attach(widget, () => grid?.setActive(index), index);
       const closePivotProfile = installPivotVolumeProfile(widget);
@@ -243,6 +231,7 @@ async function start() {
       const destroy = widget.destroy.bind(widget);
       widget.destroy = () => {
         priceLink.report(null);
+        stopGridControls();
         close();
         closeTrading();
         closePivotProfile();
@@ -253,6 +242,7 @@ async function start() {
       };
     },
   });
+  gridControls.attach(grid);
   layoutStorage.bind(grid.getLayoutSession());
   const layoutOperations = installGridLayoutPersistence(grid);
   layoutStorage.attach(grid, layoutOperations);
