@@ -146,8 +146,8 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
       return item.params.fromDate === '2026-11-05';
     });
     await end.fill('2026-11-06');
-    const from = Date.UTC(2026, 10, 5, 23, 7);
-    const to = Date.UTC(2026, 10, 7, 23, 7);
+    const from = Date.UTC(2026, 10, 4, 23, 7);
+    const to = Date.UTC(2026, 10, 6, 23, 7);
     await page.waitForFunction(({ from, to }) => {
       const chart = testGrid.getWidget(0).getChart();
       const indicator = chart.getActiveIndicators().find(item => item.id === 'daily-volume-profile');

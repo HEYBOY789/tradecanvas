@@ -53,6 +53,18 @@ test('selected dates use the chart cutoff and allow ranges older than loaded can
   assert.deepEqual(selectedDailyRanges(bars, '5m', 420, { ...dates, fromDate: '2026-11-31' }, at('07T12:00')), []);
 });
 
+test('a 23:00 rollover starts at the evening before the selected date', async () => {
+  const { selectedDailyRanges } = await model;
+  const params = { fromDate: '2026-11-18', toDate: '2026-11-19', dayStart: '23:00' };
+  const range = selectedDailyRanges([], '5m', 'UTC', params, at('22T12:00'));
+  assert.deepEqual(range.map(({ from, to }) => [from, to]), [
+    [at('17T23:00'), at('18T23:00')], [at('18T23:00'), at('19T23:00')],
+  ]);
+  assert.deepEqual(selectedDailyRanges([], '5m', 420, { ...params, toDate: '' }, at('22T12:00')), [
+    { from: at('17T16:00'), to: at('18T16:00'), first: -1, last: -1 },
+  ]);
+});
+
 test('recent and selected days can be shown together without duplicating overlapping profiles', async () => {
   const { displayedDailyRanges } = await model;
   const bars = [bar('06T02:05', 95, 107, 101), bar('07T02:10', 97, 110, 102), bar('08T02:10', 98, 111, 106)];

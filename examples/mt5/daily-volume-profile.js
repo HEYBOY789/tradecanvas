@@ -116,12 +116,13 @@ export function selectedDailyRanges(data, frame, zone, params, until) {
   const start = calendarDate(params.fromDate), end = calendarDate(params.toDate || params.fromDate);
   const clock = CLOCK_PATTERN.exec(params.dayStart || defaults.dayStart);
   if (!(step > 0 && step < DAY && start <= end) || !clock) return [];
-  const offset = (Number(clock[1]) * 60 + Number(clock[2])) * MINUTE;
+  const minute = Number(clock[1]) * 60 + Number(clock[2]);
   const ranges = [];
-  for (let wall = start + offset; wall <= end + offset; wall += DAY) {
-    const from = wallToUtc(wall, zone);
+  for (let wall = start; wall <= end; wall += DAY) {
+    // The selected date is the day containing the profile's daytime hours.
+    // A 23:00 rollover belongs to the following trading date.
+    const { from, to } = dayBounds(wallToUtc(wall + DAY / 2, zone), zone, minute);
     if (from >= until) break;
-    const to = wallToUtc(wall + DAY, zone);
     let first = barAtOrAfter(data, from);
     if (first > 0 && data[first - 1].time + step > from) first--;
     const last = barAtOrAfter(data, to) - 1;
