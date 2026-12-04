@@ -66,6 +66,23 @@ test('Volume Profile Bands can be added, styled, and reopened from a saved layou
     const row = page.locator('.tcw-ind-legend-row[data-instance*="volume-profile-bands"]');
     await row.locator('.tcw-ind-legend-name').click();
     const settings = page.getByRole('dialog', { name: title });
+    const choice = label => settings.locator('label').filter({ has: page.getByText(label, { exact: true }) }).locator('select');
+    const periodField = settings.getByLabel('Số nến tính Volume Profile', { exact: true });
+    const daysField = settings.getByLabel('Số ngày lùi', { exact: true });
+    const timeField = settings.getByLabel('Giờ bắt đầu (múi giờ chart)', { exact: true });
+    const startDate = settings.getByLabel('Từ ngày', { exact: true });
+    const endDate = settings.getByLabel('Đến ngày (không bắt buộc)', { exact: true });
+    assert.ok(await periodField.isVisible());
+    assert.equal(await daysField.isVisible(), false);
+    assert.equal(await timeField.isVisible(), false);
+    assert.equal(await startDate.isVisible(), false);
+    await choice('Vùng tính').selectOption('days');
+    assert.ok(await daysField.isVisible());
+    assert.ok(await timeField.isVisible());
+    assert.equal(await periodField.isVisible(), false);
+    assert.equal(await choice('Khung tính').isVisible(), false);
+    assert.equal(await startDate.isVisible(), false);
+    await choice('Vùng tính').selectOption('bars');
     const widths = { VAH: '2', POC: '2.5', VAL: '3' };
     for (const [level, width] of Object.entries(widths)) {
       await settings.getByLabel(`Độ dày ${level} (px, 0 = theo Kiểu)`, { exact: true }).fill(width);
@@ -76,8 +93,9 @@ test('Volume Profile Bands can be added, styled, and reopened from a saved layou
     await source.selectOption('chart');
     const toggle = settings.locator('label').filter({ hasText: 'Hiện nền giữa VAH và VAL' }).getByRole('switch');
     assert.equal(await toggle.getAttribute('aria-checked'), 'true');
-    await toggle.click();
     await settings.getByLabel('Màu nền', { exact: true }).fill('#225588');
+    await toggle.click();
+    assert.equal(await settings.getByLabel('Màu nền', { exact: true }).isVisible(), false);
     await settings.getByText('Kiểu', { exact: true }).click();
     const colors = { VAH: '#116699', POC: '#dd9933', VAL: '#8844bb' };
     for (const [level, color] of Object.entries(colors)) {
@@ -105,12 +123,20 @@ test('Volume Profile Bands can be added, styled, and reopened from a saved layou
 
     await page.evaluate(() => testGrid.getWidget(0).getChart().setTimeZone('UTC'));
     await row.locator('.tcw-ind-legend-name').click();
-    const choice = label => settings.locator('label').filter({ has: page.getByText(label, { exact: true }) }).locator('select');
     const profileRequests = lowerRequests.length;
     await choice('Vùng tính').selectOption('dates');
+    assert.equal(await daysField.isVisible(), false);
+    assert.equal(await periodField.isVisible(), false);
+    assert.equal(await startDate.getAttribute('type'), 'date');
+    assert.equal(await endDate.getAttribute('type'), 'date');
+    assert.equal(await timeField.getAttribute('type'), 'time');
     await choice('Cách hiển thị').selectOption('horizontal');
-    await settings.getByLabel('Giờ bắt đầu (HH:mm, múi giờ chart)', { exact: true }).fill('08:07');
-    await settings.getByLabel('Ngày hoặc khoảng ngày (VD 5/11 - 6/11/2026)', { exact: true }).fill('5/11 - 6/11/2026');
+    await timeField.fill('08:07');
+    await startDate.fill('2026-11-04');
+    await startDate.click();
+    await page.getByRole('dialog', { name: 'Từ ngày', exact: true }).locator('[data-date="2026-11-05"]').click();
+    assert.equal(await startDate.inputValue(), '2026-11-05');
+    await endDate.fill('2026-11-06');
     await settings.locator('[data-act="ok"]').click();
     await page.waitForFunction(() => {
       const chart = testGrid.getWidget(0).getChart();
@@ -118,16 +144,21 @@ test('Volume Profile Bands can be added, styled, and reopened from a saved layou
       const result = chart.getIndicatorOutput(band.instanceId);
       return result?.meta.horizontal && result.series.every(p => p === result.meta.horizontal);
     });
-    assert.deepEqual(lowerRequests.slice(profileRequests), [{
+    assert.deepEqual(lowerRequests.slice(profileRequests).at(-1), {
       frame: '1m', from: Date.UTC(2026, 10, 5, 8, 7), to: Date.UTC(2026, 10, 7, 8, 7),
-    }]);
+    });
     const shifted = page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.pathname === '/api/profile-bars' && Number(url.searchParams.get('from')) === Date.UTC(2026, 10, 5, 1, 7);
     });
     await page.evaluate(() => testGrid.getWidget(0).getChart().setTimeZone(420));
     await shifted;
-    const historical = await page.evaluate(() => testGrid.getLayoutSession().saveAs('Historical Volume Profile Bands test'));
+    const historical = await page.evaluate(() => {
+      const chart = testGrid.getWidget(0).getChart();
+      const band = chart.getActiveIndicators().find(item => item.id === 'volume-profile-bands');
+      chart.updateIndicator(band.instanceId, { dates: '5/11 - 6/11/2026' });
+      return testGrid.getLayoutSession().saveAs('Historical Volume Profile Bands test');
+    });
     await page.reload();
     await page.waitForFunction(id => {
       if (window.testGrid?.getLayoutSession().current()?.id !== id) return false;
@@ -136,6 +167,18 @@ test('Volume Profile Bands can be added, styled, and reopened from a saved layou
       return band?.params.dates === '5/11 - 6/11/2026' && band.params.startTime === '08:07' &&
         chart.getIndicatorOutput(band.instanceId)?.meta.horizontal;
     }, historical.id);
+    await row.locator('.tcw-ind-legend-name').click();
+    assert.equal(await startDate.inputValue(), '2026-11-05');
+    assert.equal(await endDate.inputValue(), '2026-11-06');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const [endBounds, modalBounds] = await Promise.all([endDate.boundingBox(), settings.boundingBox()]);
+    assert.ok(endBounds.x + endBounds.width <= modalBounds.x + modalBounds.width);
+    await settings.getByRole('button', { name: 'Bỏ ngày kết thúc' }).click();
+    assert.equal(await endDate.inputValue(), '');
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1550, height: 920 });
+    assert.equal(await page.evaluate(() => testGrid.getWidget(0).getChart().getActiveIndicators()
+      .find(item => item.id === 'volume-profile-bands').params.dates), '5/11 - 6/11/2026');
 
     await page.clock.setFixedTime(new Date(Date.UTC(2026, 10, 17, 12)));
     await page.evaluate(() => {

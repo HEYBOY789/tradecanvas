@@ -20,6 +20,18 @@ function dateByDays(iso, days) {
   return new Date(Date.parse(iso + 'T00:00:00Z') + days * DAY).toISOString().slice(0, 10);
 }
 
+export function profileDates(text) {
+  if (!text?.trim()) return { fromDate: '', toDate: '' };
+  const match = DATE_RANGE.exec(text.trim());
+  if (!match) throw new Error('Nhập ngày theo dạng 5/11/2026 hoặc 5/11 - 6/11/2026.');
+  const [, day, month, year, endDay, endMonth, endYear] = match;
+  if (!year && !endYear) throw new Error('Nhập năm cho khoảng ngày.');
+  return {
+    fromDate: isoDate(day, month, year ?? endYear),
+    toDate: endDay ? isoDate(endDay, endMonth, endYear ?? year) : '',
+  };
+}
+
 export function profileDateRange(params, zone, now) {
   const time = (params.startTime ?? '00:00').trim();
   if (params.rangeMode === 'days') {
@@ -28,13 +40,10 @@ export function profileDateRange(params, zone, now) {
     const date = dateByDays(wallTime(now, zone).date, -days);
     return { from: parseWallTime(date, time, 'AM', zone), to: Infinity };
   }
-  if (params.rangeMode !== 'dates' || !params.dates?.trim()) return null;
-  const match = DATE_RANGE.exec(params.dates.trim());
-  if (!match) throw new Error('Nhập ngày theo dạng 5/11/2026 hoặc 5/11 - 6/11/2026.');
-  const [, day, month, year, endDay, endMonth, endYear] = match;
-  if (!year && !endYear) throw new Error('Nhập năm cho khoảng ngày.');
-  const first = isoDate(day, month, year ?? endYear);
-  const last = endDay ? isoDate(endDay, endMonth, endYear ?? year) : first;
+  if (params.rangeMode !== 'dates') return null;
+  const { fromDate: first, toDate } = profileDates(params.dates);
+  if (!first) return null;
+  const last = toDate || first;
   if (last < first) throw new Error('Ngày kết thúc phải từ ngày bắt đầu trở đi.');
   return {
     from: parseWallTime(first, time, 'AM', zone),

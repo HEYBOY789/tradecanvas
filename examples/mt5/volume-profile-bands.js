@@ -2,11 +2,12 @@ import { inkOn } from '@tradecanvas/commons';
 import { getIntParam, getNumberParam, renderPlots } from '@tradecanvas/core';
 import { buildVolumeProfile, candleEnd, groupLowerBars, profileLowerPlan } from './fixed-range-profile-model.js';
 import { createProfileDateSource } from './volume-profile-range.js';
+import { installVolumeProfileSettings, profileFields } from './volume-profile-settings.js';
 
 const ID = 'volume-profile-bands';
 const defaults = {
-  period: 100, rows: 40, valueArea: 70, source: 'auto',
-  rangeMode: 'bars', daysBack: 5, dates: '', startTime: '00:00', display: 'developing',
+  rangeMode: 'bars', period: 100, source: 'auto', daysBack: 5, dates: '', startTime: '00:00',
+  display: 'developing', rows: 40, valueArea: 70,
   vahWidth: 0, pocWidth: 0, valWidth: 0,
   showFill: true, fillColor: '#7296d4',
 };
@@ -97,27 +98,27 @@ const descriptor = {
   defaultConfig: defaults,
   defaultStyle: theme => ({ colors: inkOn(theme.background, '#fff', '#000') === '#fff' ? dark : light, lineWidths: [1.5] }),
   inputs: {
-    rangeMode: { kind: 'choice', label: 'Vùng tính', options: [
+    rangeMode: { kind: 'choice', label: profileFields.mode, options: [
       { value: 'bars', label: 'Theo số nến' }, { value: 'days', label: 'Theo số ngày lùi' },
-      { value: 'dates', label: 'Ngày hoặc khoảng ngày cụ thể' },
+      { value: 'dates', label: 'Ngày cụ thể' },
     ] },
-    period: { kind: 'int', label: 'Số nến tính Volume Profile', min: 2, max: 500 },
-    daysBack: { kind: 'int', label: 'Số ngày lùi', min: 0, max: 3650 },
-    dates: { kind: 'text', label: 'Ngày hoặc khoảng ngày (VD 5/11 - 6/11/2026)' },
-    startTime: { kind: 'text', label: 'Giờ bắt đầu (HH:mm, múi giờ chart)' },
+    period: { kind: 'int', label: profileFields.bars, min: 2, max: 500 },
+    daysBack: { kind: 'int', label: profileFields.days, min: 0, max: 3650 },
+    dates: { kind: 'text', label: profileFields.dates },
+    startTime: { kind: 'text', label: profileFields.time },
     display: { kind: 'choice', label: 'Cách hiển thị', options: [
       { value: 'developing', label: 'Theo từng nến' }, { value: 'horizontal', label: 'Ba đường ngang' },
     ] },
     rows: { kind: 'int', label: 'Số hàng giá', min: 2, max: 150 },
     valueArea: { kind: 'number', label: 'Tỷ lệ Value Area (%)', min: 1, max: 100, step: 1 },
-    source: { kind: 'choice', label: 'Khung tính', options: [
+    source: { kind: 'choice', label: profileFields.source, options: [
       { value: 'auto', label: 'Tự động dùng khung nhỏ hơn' }, { value: 'chart', label: 'Khung biểu đồ' },
     ] },
     vahWidth: widthInput('VAH'),
     pocWidth: widthInput('POC'),
     valWidth: widthInput('VAL'),
-    showFill: { kind: 'boolean', label: 'Hiện nền giữa VAH và VAL' },
-    fillColor: { kind: 'color', label: 'Màu nền' },
+    showFill: { kind: 'boolean', label: profileFields.fill },
+    fillColor: { kind: 'color', label: profileFields.fillColor },
   },
   plots,
 };
@@ -152,6 +153,7 @@ export function createVolumeProfileBands(readSource) {
 
 export function installVolumeProfileBands(widget, config, load) {
   const chart = widget.getChart();
+  const closeSettings = installVolumeProfileSettings(widget);
   let state, timer, disposed = false;
   const instances = () => chart.getActiveIndicators().filter(item => item.id === ID && item.visible);
   const autoInstances = () => instances().filter(item => !usesDates(item.params) && item.params.source !== 'chart');
@@ -237,6 +239,7 @@ export function installVolumeProfileBands(widget, config, load) {
     clearTimeout(timer);
     state?.controller?.abort();
     dates.dispose();
+    closeSettings();
     for (const event of events) chart.off(event, changed);
   };
 }
