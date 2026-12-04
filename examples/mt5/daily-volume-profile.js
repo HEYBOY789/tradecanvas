@@ -1,0 +1,328 @@
+import { timeParts, timeframeToMs, wallToUtc, withAlpha } from '@tradecanvas/commons';
+import { barIndexToX, getIntParam, priceToYMapper } from '@tradecanvas/core';
+import { buildVolumeProfile } from './fixed-range-profile-model.js';
+import { renderProfileHistogram } from './fixed-range-profile.js';
+
+const ID = 'daily-volume-profile';
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const empty = new Map();
+const levels = [
+  ['poc', 'POC', 'pocPrice', '#f2a93b', true],
+  ['vah', 'VAH', 'vah', '#4aae8a', true],
+  ['val', 'VAL', 'val', '#d68b9a', true],
+  ['dh', 'DH', 'high', '#80a9e9', false],
+  ['dl', 'DL', 'low', '#b6a0e0', false],
+];
+const choice = (label, values) => ({ kind: 'choice', label, options: values.map(([value, label]) => ({ value, label })) });
+const boolean = label => ({ kind: 'boolean', label });
+const integer = (label, min, max) => ({ kind: 'int', label, min, max });
+const color = label => ({ kind: 'color', label });
+const defaults = {
+  dayStart: '00:00', dayCount: 10, rowSize: 40, valueArea: 70,
+  showProfile: true, volumeMode: 'total', profileSide: 'left', profileWidth: 33,
+  profileOpacity: 35, vaOpacity: 65,
+  upColor: '#4f91df', downColor: '#e2706b', vaUpColor: '#38b8c8', vaDownColor: '#ef6461',
+  showPercentages: false, valueColor: '#e3e8f2', showBorder: false,
+  showLabels: true,
+};
+const inputs = {
+  dayStart: { kind: 'text', label: 'Giờ bắt đầu ngày (múi giờ chart)' },
+  dayCount: integer('Số ngày có dữ liệu', 1, 30),
+  rowSize: integer('Số hàng giá', 2, 150),
+  valueArea: integer('Value Area (%)', 1, 100),
+  showProfile: boolean('Hiện histogram'),
+  volumeMode: choice('Hiển thị volume', [['total', 'Tổng'], ['split', 'Tăng / Giảm'], ['delta', 'Delta']]),
+  profileSide: choice('Vị trí histogram', [['left', 'Trái'], ['right', 'Phải']]),
+  profileWidth: integer('Độ rộng histogram (%)', 1, 100),
+  profileOpacity: integer('Độ đậm ngoài Value Area (%)', 0, 100),
+  vaOpacity: integer('Độ đậm trong Value Area (%)', 0, 100),
+  upColor: color('Màu tăng / tổng'), downColor: color('Màu giảm'),
+  vaUpColor: color('Màu tăng / tổng trong Value Area'), vaDownColor: color('Màu giảm trong Value Area'),
+  showPercentages: boolean('Hiện % Tăng/Giảm'), valueColor: color('Màu chữ %'),
+  showBorder: boolean('Hiện viền ngoài'),
+  showLabels: boolean('Hiện tên và giá của mức'),
+};
+for (const [key, label, , ink, visible] of levels) {
+  Object.assign(defaults, { [key + 'Show']: visible, [key + 'Extend']: 'none', [key + 'Color']: ink });
+  inputs[key + 'Show'] = boolean('Hiện ' + label);
+  inputs[key + 'Extend'] = choice('Kéo dài ' + label, [
+    ['none', 'Không'], ['last', 'Đến nến cuối'], ['cross', 'Đến khi giá đóng cắt qua'], ['touch', 'Đến khi nến chạm'],
+  ]);
+  inputs[key + 'Color'] = color('Màu ' + label);
+}
+
+function dayBounds(at, zone, minute) {
+  const { year, month, day } = timeParts(at, zone);
+  let wall = Date.UTC(year, month - 1, day) + minute * MINUTE;
+  let from = wallToUtc(wall, zone);
+  if (at < from) {
+    wall -= DAY;
+    from = wallToUtc(wall, zone);
+  }
+  return { from, to: wallToUtc(wall + DAY, zone) };
+}
+
+export function dailyRanges(data, frame, zone, start, count) {
+  const duration = timeframeToMs(frame);
+  if (!(duration > 0 && duration < DAY) || !data.length) return [];
+  const time = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(start || defaults.dayStart);
+  if (!time) return [];
+  const minute = Number(time[1]) * 60 + Number(time[2]);
+  const ranges = [];
+  let day;
+  for (let i = data.length - 1; i >= 0; i--) {
+    const bar = data[i];
+    const end = Math.min(bar.time + duration, data[i + 1]?.time ?? Infinity);
+    if (!day || bar.time < day.from) {
+      if (!day) day = { ...dayBounds(end - 1, zone, minute), first: i, last: i };
+      if (ranges.at(-1) !== day) ranges.push(day);
+      if (bar.time < day.from) {
+        if (end > day.from) day.first = i;
+        if (ranges.length >= count) break;
+        day = { ...dayBounds(bar.time, zone, minute), first: i, last: i };
+        ranges.push(day);
+      }
+    }
+    day.first = i;
+  }
+  return ranges.reverse();
+}
+
+export function buildDay(data, range, minutes, frame, minTick, options) {
+  const duration = timeframeToMs(frame);
+  const coarse = data.slice(range.first, range.last + 1);
+  // Use chart candles as a temporary fallback only when they fit wholly inside
+  // the day. A candle spanning the custom boundary needs minute data.
+  const samples = minutes
+    ? minutes.filter(bar => bar.time >= range.from && bar.time < range.to)
+    : coarse.filter(bar => bar.time >= range.from && bar.time + duration <= range.to);
+  const profile = buildVolumeProfile(samples, empty, minTick, options);
+  if (!profile) return null;
+  return { ...range, profile, close: samples.at(-1).close };
+}
+
+export function extensionIndex(data, after, price, mode, origin = data[after]?.close) {
+  if (mode === 'none') return after;
+  if (mode === 'last') return data.length - 1;
+  let previous = origin;
+  const end = mode === 'cross' ? data.length - 1 : data.length;
+  for (let i = after + 1; i < end; i++) {
+    const bar = data[i];
+    if (mode === 'touch' ? bar.low <= price && bar.high >= price
+      : bar.close === price || (previous !== price && (previous < price) !== (bar.close < price))) return i;
+    previous = bar.close;
+  }
+  return -1;
+}
+
+function renderDayProfiles(ctx, { meta }, viewport, style, { theme }, chart) {
+  const { profiles, settings, data, frame } = meta;
+  if (!profiles.length) return;
+  const toY = priceToYMapper(viewport);
+  const toX = index => barIndexToX(index, viewport);
+  const rect = viewport.chartRect;
+  const right = rect.x + rect.width;
+  const unit = viewport.barWidth + viewport.barSpacing;
+  const step = timeframeToMs(frame);
+  const point = (time, index) => toX(index) + ((time - data[index].time) / step - .5) * unit;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.x, rect.y, rect.width, rect.height);
+  ctx.clip();
+  const painted = [];
+  for (const day of profiles) {
+    const left = point(Math.max(day.from, data[day.first].time), day.first);
+    const edge = point(Math.min(day.to, data[day.last].time + step), day.last);
+    if (left >= right) continue;
+    const p = { ...day.profile, left, right: edge, y: toY };
+    if (edge > rect.x && edge > left) {
+      if (settings.showProfile) {
+        renderProfileHistogram(ctx, p, rect, key => settings[key], theme.background);
+        ctx.globalAlpha = 1;
+      }
+      if (settings.showBorder) {
+        const top = toY(p.high), bottom = toY(p.low);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = withAlpha(settings.upColor, .6);
+        ctx.strokeRect(left, Math.min(top, bottom), edge - left, Math.abs(bottom - top));
+      }
+    }
+    painted.push({ day, p, left, edge });
+  }
+  const labels = [];
+  for (const { day, p, left, edge } of painted) {
+    for (const [key, label, field] of levels) {
+      if (!settings[key + 'Show']) continue;
+      const price = p[field], y = toY(price);
+      if (y < rect.y || y > rect.y + rect.height) continue;
+      const end = day.stops[key];
+      const color = settings[key + 'Color'];
+      ctx.lineWidth = style.lineWidths[0] ?? 1;
+      ctx.strokeStyle = color;
+      function line(from, to, dashed) {
+        if (to <= from) return;
+        ctx.setLineDash(dashed ? [4, 4] : []);
+        ctx.beginPath(); ctx.moveTo(from, y); ctx.lineTo(to, y); ctx.stroke();
+      }
+      line(Math.max(rect.x, left), Math.min(right, edge), false);
+      const stop = end === undefined ? edge : toX(end < 0 ? data.length - 1 : end);
+      line(Math.max(rect.x, edge), Math.min(right, stop), true);
+      if (settings.showLabels && stop >= rect.x && left < right) labels.push({ y, stop, color, text: label + ' ' + chart.formatPrice(price) });
+    }
+  }
+  ctx.font = `11px ${theme.font.family}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'bottom';
+  ctx.lineWidth = 2.5;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = theme.background;
+  const seen = [];
+  for (const { y, stop, color, text } of labels.reverse()) {
+    const x = Math.min(right - 3, stop - 3);
+    const left = x - ctx.measureText(text).width;
+    if (left < rect.x || seen.some(item => Math.abs(item.y - y) < 11 && left < item.right && x > item.left)) continue;
+    ctx.fillStyle = color;
+    ctx.strokeText(text, x, y - 2);
+    ctx.fillText(text, x, y - 2);
+    seen.push({ left, right: x, y });
+  }
+  ctx.restore();
+}
+
+export function installDailyVolumeProfile(widget, config, load) {
+  const chart = widget.getChart();
+  const settingsHosts = [widget.root, widget.portal];
+  const clockObserver = new MutationObserver(() => {
+    for (const host of settingsHosts) {
+      for (const field of host.querySelectorAll('.tcw-indi label > input[type="text"]')) {
+        if (field.previousElementSibling?.textContent !== inputs.dayStart.label) continue;
+        const value = field.value;
+        field.type = 'time';
+        field.value = value;
+      }
+    }
+  });
+  for (const host of settingsHosts) clockObserver.observe(host, { childList: true, subtree: true });
+  const instances = () => chart.getActiveIndicators().filter(item => item.id === ID && item.visible);
+  const history = new Map();
+  let series, timer, inflight, disposed = false;
+  function context() {
+    const symbol = widget.getSymbol(), frame = widget.getTimeframe();
+    const resolved = chart.getSymbolInfo();
+    const info = resolved?.symbol?.toUpperCase() === symbol.toUpperCase() ? resolved : {};
+    const broker = info.exchange || config.server;
+    return { frame, broker, symbol: info.symbol || symbol, zone: chart.getEffectiveTimeZone(),
+      key: JSON.stringify([symbol, broker, frame]), minTick: info.minTick > 0 ? info.minTick : 10 ** -(info.pricePrecision ?? 2) };
+  }
+  const dayRanges = (data, { frame, zone }, params) =>
+    dailyRanges(data, frame, zone, params.dayStart, Math.min(30, getIntParam({ params }, 'dayCount', 10)));
+  chart.registerIndicator({
+    descriptor: { id: ID, name: 'Volume Profile theo ngày', shortName: 'Daily Volume Profile',
+      placement: 'overlay', category: 'volume', defaultConfig: defaults, inputs, plots: [],
+      defaultStyle: { lineWidths: [1] }, readsExchangeTimeZone: false },
+    calculate(data, { params }) {
+      const settings = { ...defaults, ...params };
+      const source = context();
+      const profiles = [];
+      const replay = chart.isReplayActive();
+      for (const range of dayRanges(data, source, settings)) {
+        const cached = source.key === series && !replay ? history.get(range.from)?.samples : undefined;
+        const day = buildDay(data, range, cached?.length ? cached : null, source.frame, source.minTick, settings);
+        if (!day) continue;
+        day.stops = {};
+        if (range.to <= data.at(-1).time) {
+          for (const [key, , field] of levels) {
+            const mode = settings[key + 'Extend'];
+            if (settings[key + 'Show'] && mode !== 'none') {
+              day.stops[key] = extensionIndex(data, range.last, day.profile[field], mode, day.close);
+            }
+          }
+        }
+        profiles.push(day);
+      }
+      return { values: empty, meta: { profiles, settings, data, frame: source.frame } };
+    },
+    render(ctx, result, viewport, style, options) {
+      renderDayProfiles(ctx, result, viewport, style, options, chart);
+    },
+  });
+
+  function schedule(delay = 0) {
+    if (disposed) return;
+    clearTimeout(timer);
+    timer = setTimeout(hydrate, delay);
+  }
+  async function hydrate() {
+    const source = context();
+    if (series !== source.key) {
+      series = source.key;
+      inflight?.abort();
+      history.clear();
+    }
+    const indicators = instances();
+    if (!indicators.length || chart.isReplayActive()) { inflight?.abort(); return; }
+    if (inflight) return;
+    const data = chart.getData();
+    const step = timeframeToMs(source.frame);
+    const last = data.at(-1);
+    if (!last || !(step < DAY)) return;
+    const now = Date.now(), latest = Math.min(now, last.time + step);
+    const ranges = new Map();
+    for (const item of indicators) {
+      for (const range of dayRanges(data, source, item.params)) ranges.set(range.from, range);
+    }
+    for (const from of history.keys()) if (!ranges.has(from)) history.delete(from);
+    let next = Infinity;
+    for (const range of [...ranges.values()].sort((a, b) => b.from - a.from)) {
+      const end = Math.min(range.to, latest);
+      if (end <= range.from) continue;
+      const entry = history.get(range.from) ?? { closed: [], cursor: range.from, next: 0 };
+      history.set(range.from, entry);
+      if (entry.cursor >= end) continue;
+      if (entry.next > now) { next = Math.min(next, entry.next); continue; }
+      const controller = inflight = new AbortController();
+      try {
+        const query = new URLSearchParams({ symbol: source.symbol, frame: '1m', from: entry.cursor, to: end });
+        const result = await load('/api/profile-bars?' + query, controller.signal);
+        if (controller.signal.aborted || context().key !== source.key) return;
+        if (result.server !== source.broker) throw new Error('Volume Profile broker changed');
+        const closedBefore = Math.floor(end / MINUTE) * MINUTE;
+        const open = [];
+        for (const bar of result.bars) {
+          if (bar.time < entry.cursor || bar.time >= end) continue;
+          if (bar.time < closedBefore) entry.closed.push(bar);
+          else open.push(bar);
+        }
+        entry.cursor = closedBefore;
+        entry.samples = entry.closed.concat(open);
+        entry.next = Date.now() + 1000;
+        for (const item of instances()) chart.updateIndicator(item.instanceId, {});
+      } catch {
+        entry.next = Date.now() + 30_000;
+      } finally {
+        inflight = null;
+        schedule();
+      }
+      return;
+    }
+    if (Number.isFinite(next)) schedule(Math.max(0, next - Date.now()));
+  }
+  const events = ['indicatorAdd', 'indicatorRemove', 'indicatorChange', 'dataUpdate', 'historyLoad',
+    'symbolChange', 'symbolInfoChange', 'timeframeChange', 'replayState'];
+  const changed = () => schedule();
+  for (const event of events) chart.on(event, changed);
+  const setTimeZone = chart.setTimeZone.bind(chart);
+  chart.setTimeZone = zone => {
+    setTimeZone(zone);
+    for (const item of instances()) chart.updateIndicator(item.instanceId, {});
+  };
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    inflight?.abort();
+    clockObserver.disconnect();
+    for (const event of events) chart.off(event, changed);
+    chart.setTimeZone = setTimeZone;
+  };
+}

@@ -13,7 +13,7 @@ import { installPivotVolumeProfile, pivotVolumeAlertItems } from './pivot-volume
 import { installFixedRangeColorFields, installFixedRangeProfile } from './fixed-range-profile.js';
 import { autoChartPatterns, autoPatternAlertItems } from './auto-chart-patterns.js';
 import { createGridControls } from './chart-grid-controls.js';
-import { installVolumeProfileBands } from './volume-profile-bands.js';
+import { installDailyVolumeProfile } from './daily-volume-profile.js';
 
 const status = document.getElementById('status');
 const refreshInterval = 1000;
@@ -222,7 +222,7 @@ async function start() {
       const closeTrading = trading.attach(widget, () => grid?.setActive(index), index);
       const closePivotProfile = installPivotVolumeProfile(widget);
       const closeFixedProfile = installFixedRangeProfile(widget, config, getJSON);
-      const closeVolumeBands = installVolumeProfileBands(widget, config, getJSON);
+      const closeDailyProfile = installDailyVolumeProfile(widget, config, getJSON);
       cell.message = '';
       sessions.attach(widget);
       cvd.attach(widget);
@@ -238,7 +238,7 @@ async function start() {
         closeTrading();
         closePivotProfile();
         closeFixedProfile();
-        closeVolumeBands();
+        closeDailyProfile();
         destroy();
         cell.connection = undefined;
         cell.widget = undefined;

@@ -1,0 +1,93 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { chromium } = require('playwright');
+const { mockMarket } = require('./market-fixture.cjs');
+
+test('Daily VP groups M1 data at the configured hour and saves separate extensions', async () => {
+  const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1550, height: 950 } });
+    page.setDefaultTimeout(10000);
+    await mockMarket(page);
+    const requests = [];
+    await page.route('**/api/profile-bars?**', route => {
+      const query = new URL(route.request().url()).searchParams;
+      const from = Number(query.get('from')), to = Number(query.get('to'));
+      requests.push({ from, to, frame: query.get('frame') });
+      const bars = Array.from({ length: Math.ceil((to - from) / 60_000) }, (_, i) => {
+        const price = 3800 + Math.sin(i / 80) * 9;
+        return { time: from + i * 60_000, open: price - .5, close: price, high: price + .5, low: price - 1, volume: 10 + i % 20 };
+      });
+      return route.fulfill({ json: { server: 'Fixture', bars } });
+    });
+    await page.route('**/app.js', async route => {
+      const response = await route.fetch();
+      const marker = 'installGridLayoutPersistence(grid);';
+      await route.fulfill({ response, body: (await response.text()).replace(marker, marker + ' window.testGrid = grid; window.testReady = layoutOperations;') });
+    });
+    await page.addInitScript(() => {
+      window.profilePaint = { histogram: 0, labels: new Set() };
+      const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+      CanvasRenderingContext2D.prototype.fillRect = function (...args) {
+        if (['#4f91df', '#38b8c8'].includes(this.fillStyle)) profilePaint.histogram++;
+        return fillRect.apply(this, args);
+      };
+      const fillText = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+        if (/^(POC|VAH|VAL|DH|DL) /.test(text)) profilePaint.labels.add(text.split(' ')[0]);
+        return fillText.call(this, text, ...args);
+      };
+    });
+    await page.goto(process.env.TRADECANVAS_URL);
+    await page.waitForFunction(() => window.testGrid?.getWidget(0).getChart().getData().length > 100);
+    await page.evaluate(async () => {
+      await testReady.ready();
+      const chart = testGrid.getWidget(0).getChart();
+      chart.setTimeZone('UTC');
+      const start = chart.getData().at(-250).time;
+      chart.setVisibleRange(start, chart.getData().at(-1).time);
+    });
+    const title = 'Volume Profile theo ngày';
+    await page.getByRole('button', { name: 'Chỉ báo', exact: true }).click();
+    const search = page.getByRole('searchbox');
+    await search.fill('Dải Volume Profile');
+    assert.equal(await page.getByText('Dải Volume Profile (VAH / POC / VAL)', { exact: true }).count(), 0);
+    await search.fill(title);
+    await page.getByText(title, { exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => profilePaint.histogram > 0 && profilePaint.labels.has('POC'));
+    await page.locator('.tcw-ind-legend-row[data-instance*="daily-volume-profile"] .tcw-ind-legend-name').click();
+    const settings = page.getByRole('dialog', { name: title });
+    const clock = settings.getByLabel('Giờ bắt đầu ngày (múi giờ chart)', { exact: true });
+    assert.equal(await clock.getAttribute('type'), 'time');
+    await clock.fill('08:07');
+    const extensions = { POC: 'last', VAH: 'touch', VAL: 'none', DH: 'cross', DL: 'last' };
+    for (const [level, mode] of Object.entries(extensions)) {
+      await settings.locator('label').filter({ has: page.getByText('Kéo dài ' + level, { exact: true }) }).locator('select').selectOption(mode);
+    }
+    for (const level of ['DH', 'DL']) {
+      await settings.locator('label').filter({ hasText: 'Hiện ' + level }).getByRole('switch').click();
+    }
+    await settings.locator('[data-act="ok"]').click();
+    await page.waitForFunction(() => {
+      const chart = testGrid.getWidget(0).getChart();
+      const indicator = chart.getActiveIndicators().find(item => item.id === 'daily-volume-profile');
+      return chart.getIndicatorOutput(indicator.instanceId)?.meta.profiles.some(day =>
+        new Date(day.from).getUTCHours() === 8 && new Date(day.from).getUTCMinutes() === 7 &&
+        day.stops.poc > day.last && Object.hasOwn(day.stops, 'vah') && !Object.hasOwn(day.stops, 'val') &&
+        Object.hasOwn(day.stops, 'dh') && Object.hasOwn(day.stops, 'dl'));
+    });
+    assert.ok(requests.some(({ from, frame }) => frame === '1m' && new Date(from).getUTCHours() === 8 && new Date(from).getUTCMinutes() === 7));
+    const saved = await page.evaluate(() => testGrid.getLayoutSession().saveAs('Daily VP test'));
+    await page.reload();
+    await page.waitForFunction(id => {
+      if (window.testGrid?.getLayoutSession().current()?.id !== id) return false;
+      const item = testGrid.getWidget(0).getChart().getActiveIndicators().find(ind => ind.id === 'daily-volume-profile');
+      return item?.params.dayStart === '08:07' && item.params.pocExtend === 'last' &&
+        item.params.vahExtend === 'touch' && item.params.valExtend === 'none' &&
+        item.params.dhExtend === 'cross' && item.params.dlExtend === 'last';
+    }, saved.id);
+  } finally {
+    await browser.close();
+  }
+});

@@ -43,6 +43,87 @@ const hexColor = /^#[0-9a-f]{6}$/i;
 const volumeText = new Intl.NumberFormat('vi-VN', { notation: 'compact', maximumFractionDigits: 1 });
 const MAX_CACHED_RANGES = 24;
 
+export function renderProfileHistogram(ctx, p, plot, option, background) {
+  const mode = option('volumeMode');
+  const right = option('profileSide') === 'right';
+  const width = (p.right - p.left) * option('profileWidth') / 100;
+  const scale = width / (mode === 'delta' ? p.maxDelta : p.maxVolume);
+  if (!Number.isFinite(scale)) return;
+  const upColor = option('upColor');
+  const downColor = option('downColor');
+  const vaUpColor = option('vaUpColor');
+  const vaDownColor = option('vaDownColor');
+  const textColor = option('valueColor');
+  const values = option('showValues');
+  const percentages = mode === 'split' && option('showPercentages');
+  const outline = percentages ? background : null;
+  let lastLabelY = -Infinity;
+  const opacity = option('profileOpacity') / 100;
+  const vaOpacity = option('vaOpacity') / 100;
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < p.count; i++) {
+    const up = p.up[i], down = p.down[i];
+    const delta = up - down;
+    const size = (mode === 'delta' ? Math.abs(delta) : p.total[i]) * scale;
+    if (size <= 0) continue;
+    const inArea = i >= p.valueLow && i <= p.valueHigh;
+    const a = p.y(p.edge(i)), b = p.y(p.edge(i + 1));
+    const rowHeight = Math.abs(a - b);
+    const top = Math.min(a, b);
+    const height = Math.max(0.65, rowHeight - 0.5);
+    const left = right ? p.right - size : p.left;
+    const positive = mode !== 'delta' || delta >= 0;
+    const primary = positive ? (inArea ? vaUpColor : upColor) : (inArea ? vaDownColor : downColor);
+    const first = mode === 'split' ? up * scale : size;
+    ctx.globalAlpha = inArea ? vaOpacity : opacity;
+    ctx.fillStyle = primary;
+    if (first > 0) ctx.fillRect(left, top, first, height);
+    if (mode === 'split' && down > 0) {
+      ctx.fillStyle = inArea ? vaDownColor : downColor;
+      ctx.fillRect(left + first, top, down * scale, height);
+    }
+    if (values && rowHeight >= 12 && size > 16) {
+      const text = mode === 'split' ? volumeText.format(up) + ' / ' + volumeText.format(down)
+        : volumeText.format(mode === 'delta' ? delta : p.total[i]);
+      if (ctx.measureText(text).width + 4 <= size) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = textColor;
+        ctx.textAlign = 'center';
+        ctx.fillText(text, left + size / 2, top + rowHeight / 2);
+      }
+    }
+    if (!percentages) continue;
+    const y = top + rowHeight / 2;
+    if (y < plot.y + 6 || y > plot.y + plot.height - 6 || Math.abs(y - lastLabelY) < 12) continue;
+    // Use the rounded complement so both numbers always add up to 100%.
+    const rising = Math.round(up / p.total[i] * 100);
+    const labels = [
+      [rising + '%', inArea ? vaUpColor : upColor],
+      [' / ', textColor],
+      [(100 - rising) + '%', inArea ? vaDownColor : downColor],
+    ];
+    const widths = labels.map(([text]) => ctx.measureText(text).width);
+    const labelWidth = widths.reduce((sum, value) => sum + value, 0);
+    const outside = [left + size + 4, left - 4 - labelWidth];
+    if (right) outside.reverse();
+    let x = outside.find(at => at >= plot.x + 2 && at + labelWidth <= plot.x + plot.width - 2);
+    if (x === undefined) continue;
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
+    for (const [index, [text, color]] of labels.entries()) {
+      ctx.fillStyle = color;
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
+      x += widths[index];
+    }
+    lastLabelY = y;
+  }
+}
+
 class FixedRangeProfile extends DrawingBase {
   descriptor = { type: 'volumeProfileRange', name: NAME, requiredAnchors: 2, fill: true, priceOnly: true, options };
   cache = new Map();
@@ -175,87 +256,6 @@ class FixedRangeProfile extends DrawingBase {
       && point.y >= p.top - tolerance && point.y <= p.bottom + tolerance;
   }
 
-  renderHistogram(ctx, state, p, plot) {
-    const mode = this.option(state, 'volumeMode');
-    const right = this.option(state, 'profileSide') === 'right';
-    const width = (p.right - p.left) * this.option(state, 'profileWidth') / 100;
-    const scale = width / (mode === 'delta' ? p.maxDelta : p.maxVolume);
-    if (!Number.isFinite(scale)) return;
-    const upColor = this.colors(state, 'upColor');
-    const downColor = this.colors(state, 'downColor');
-    const vaUpColor = this.colors(state, 'vaUpColor');
-    const vaDownColor = this.colors(state, 'vaDownColor');
-    const textColor = this.colors(state, 'valueColor');
-    const values = this.option(state, 'showValues');
-    const percentages = mode === 'split' && this.option(state, 'showPercentages');
-    const outline = percentages ? this.chart.getTheme().background : null;
-    let lastLabelY = -Infinity;
-    const opacity = this.option(state, 'profileOpacity') / 100;
-    const vaOpacity = this.option(state, 'vaOpacity') / 100;
-    ctx.font = '11px system-ui, sans-serif';
-    ctx.textBaseline = 'middle';
-    for (let i = 0; i < p.count; i++) {
-      const up = p.up[i], down = p.down[i];
-      const delta = up - down;
-      const size = (mode === 'delta' ? Math.abs(delta) : p.total[i]) * scale;
-      if (size <= 0) continue;
-      const inArea = i >= p.valueLow && i <= p.valueHigh;
-      const a = p.y(p.edge(i)), b = p.y(p.edge(i + 1));
-      const rowHeight = Math.abs(a - b);
-      const top = Math.min(a, b);
-      const height = Math.max(0.65, rowHeight - 0.5);
-      const left = right ? p.right - size : p.left;
-      const positive = mode !== 'delta' || delta >= 0;
-      const primary = positive ? (inArea ? vaUpColor : upColor) : (inArea ? vaDownColor : downColor);
-      const first = mode === 'split' ? up * scale : size;
-      ctx.globalAlpha = inArea ? vaOpacity : opacity;
-      ctx.fillStyle = primary;
-      if (first > 0) ctx.fillRect(left, top, first, height);
-      if (mode === 'split' && down > 0) {
-        ctx.fillStyle = inArea ? vaDownColor : downColor;
-        ctx.fillRect(left + first, top, down * scale, height);
-      }
-      if (values && rowHeight >= 12 && size > 16) {
-        const text = mode === 'split' ? volumeText.format(up) + ' / ' + volumeText.format(down)
-          : volumeText.format(mode === 'delta' ? delta : p.total[i]);
-        if (ctx.measureText(text).width + 4 <= size) {
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = textColor;
-          ctx.textAlign = 'center';
-          ctx.fillText(text, left + size / 2, top + rowHeight / 2);
-        }
-      }
-      if (!percentages) continue;
-      const y = top + rowHeight / 2;
-      if (y < plot.y + 6 || y > plot.y + plot.height - 6 || Math.abs(y - lastLabelY) < 12) continue;
-      // Use the rounded complement so both numbers always add up to 100%.
-      const rising = Math.round(up / p.total[i] * 100);
-      const labels = [
-        [rising + '%', inArea ? vaUpColor : upColor],
-        [' / ', textColor],
-        [(100 - rising) + '%', inArea ? vaDownColor : downColor],
-      ];
-      const widths = labels.map(([text]) => ctx.measureText(text).width);
-      const labelWidth = widths.reduce((sum, value) => sum + value, 0);
-      const outside = [left + size + 4, left - 4 - labelWidth];
-      if (right) outside.reverse();
-      let x = outside.find(at => at >= plot.x + 2 && at + labelWidth <= plot.x + plot.width - 2);
-      if (x === undefined) continue;
-      ctx.globalAlpha = 1;
-      ctx.textAlign = 'left';
-      ctx.strokeStyle = outline;
-      ctx.lineWidth = 2.5;
-      ctx.lineJoin = 'round';
-      for (const [index, [text, color]] of labels.entries()) {
-        ctx.fillStyle = color;
-        ctx.strokeText(text, x, y);
-        ctx.fillText(text, x, y);
-        x += widths[index];
-      }
-      lastLabelY = y;
-    }
-  }
-
   renderDeveloping(ctx, p, field, color) {
     ctx.strokeStyle = color;
     ctx.lineWidth = 1;
@@ -302,7 +302,10 @@ class FixedRangeProfile extends DrawingBase {
       ctx.fillStyle = withAlpha(state.style.fillColor || state.style.color, state.style.fillOpacity ?? .12);
       ctx.fillRect(p.left, p.top, width, height);
     }
-    if (this.option(state, 'showProfile')) this.renderHistogram(ctx, state, p, viewport.chartRect);
+    if (this.option(state, 'showProfile')) {
+      renderProfileHistogram(ctx, p, viewport.chartRect,
+        key => key.endsWith('Color') ? this.colors(state, key) : this.option(state, key), this.chart.getTheme().background);
+    }
     if (this.option(state, 'showBorder')) {
       this.applyGuideStyle(ctx, state.style.color);
       this.strokeCrispRect(ctx, p.left, p.top, width, height);
