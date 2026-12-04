@@ -29,7 +29,8 @@ const defaults = {
 };
 const inputs = {
   dayStart: { kind: 'text', label: 'Giờ bắt đầu ngày (múi giờ chart)' },
-  daySelection: choice('Ngày hiển thị', [['recent', 'Ngày gần nhất'], ['dates', 'Ngày hoặc khoảng ngày']]),
+  daySelection: choice('Ngày hiển thị', [['recent', 'Ngày gần nhất'], ['dates', 'Ngày hoặc khoảng ngày'],
+    ['both', 'Ngày gần nhất và khoảng ngày'], ['none', 'Không hiện']]),
   dayCount: integer('Số ngày hiển thị (tối đa)', 1, 30),
   fromDate: { kind: 'text', label: 'Từ ngày' },
   toDate: { kind: 'text', label: 'Đến ngày (không bắt buộc)' },
@@ -127,6 +128,22 @@ export function selectedDailyRanges(data, frame, zone, params, until) {
     ranges.push({ from, to, first: first <= last ? first : -1, last: first <= last ? last : -1 });
   }
   return ranges;
+}
+
+const includesRecentDays = mode => mode === 'recent' || mode === 'both';
+const includesSelectedDates = mode => mode === 'dates' || mode === 'both';
+
+export function displayedDailyRanges(data, { frame, zone }, params, until) {
+  const mode = params.daySelection ?? defaults.daySelection;
+  const recent = includesRecentDays(mode)
+    ? dailyRanges(data, frame, zone, params.dayStart, Math.min(30, getIntParam({ params }, 'dayCount', defaults.dayCount)))
+    : [];
+  if (!includesSelectedDates(mode)) return recent;
+  const byStart = new Map(recent.map(range => [range.from, range]));
+  for (const range of selectedDailyRanges(data, frame, zone, params, until)) {
+    byStart.set(range.from, { ...range, selected: true });
+  }
+  return [...byStart.values()].sort((a, b) => a.from - b.from);
 }
 
 export function buildDay(data, range, minutes, frame, minTick, options) {
@@ -259,6 +276,30 @@ function installDateFields(section, chart, goTo) {
   const startValue = startRow?.querySelector('input'), endValue = endRow?.querySelector('input');
   if (!mode || !count || !startValue || !endValue) return;
   section.dataset.mt5DailyDates = '';
+  const modeRow = row('daySelection');
+  function switchRow(label, toggle) {
+    const line = document.createElement('label');
+    line.className = 'tcw-settings-row';
+    const caption = document.createElement('span');
+    caption.className = 'tcw-settings-label';
+    caption.textContent = label;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tcw-toggle';
+    button.setAttribute('role', 'switch');
+    button.addEventListener('click', toggle);
+    line.append(caption, button);
+    return { line, button };
+  }
+  function setSelection(recent, dates) {
+    mode.value = recent ? (dates ? 'both' : 'recent') : (dates ? 'dates' : 'none');
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const recent = switchRow('Hiện ngày gần nhất', () => setSelection(!includesRecentDays(mode.value), includesSelectedDates(mode.value)));
+  const dates = switchRow('Hiện ngày hoặc khoảng ngày', () => setSelection(includesRecentDays(mode.value), !includesSelectedDates(mode.value)));
+  modeRow.hidden = true;
+  count.before(recent.line);
+  startRow.before(dates.line);
   function picker(stored) {
     const field = stored.cloneNode();
     field.type = 'date';
@@ -305,7 +346,7 @@ function installDateFields(section, chart, goTo) {
   locate.addEventListener('click', async () => {
     const values = settings();
     const stay = () => section.isConnected && dialog.getClientRects().length > 0 &&
-      mode.value === 'dates' && Object.entries(settings()).every(([key, value]) => values[key] === value);
+      includesSelectedDates(mode.value) && Object.entries(settings()).every(([key, value]) => values[key] === value);
     busy = true;
     refresh();
     try {
@@ -319,8 +360,13 @@ function installDateFields(section, chart, goTo) {
   endRow.after(actions);
 
   function refresh() {
-    const selected = mode.value === 'dates';
-    count.hidden = selected;
+    const selected = includesSelectedDates(mode.value);
+    const showRecent = includesRecentDays(mode.value);
+    recent.button.setAttribute('aria-checked', String(showRecent));
+    recent.button.classList.toggle('tcw-on', showRecent);
+    dates.button.setAttribute('aria-checked', String(selected));
+    dates.button.classList.toggle('tcw-on', selected);
+    count.hidden = !showRecent;
     startRow.hidden = endRow.hidden = actions.hidden = !selected;
     clear.hidden = !end.value;
     end.min = start.value;
@@ -440,9 +486,6 @@ export function installDailyVolumeProfile(widget, config, load) {
     widget.toast('MT5 chưa có nến chart cho khoảng ngày đã chọn.', 'error');
     return false;
   }
-  const dayRanges = (data, { frame, zone }, params, until) => params.daySelection === 'dates'
-    ? selectedDailyRanges(data, frame, zone, params, until)
-    : dailyRanges(data, frame, zone, params.dayStart, Math.min(30, getIntParam({ params }, 'dayCount', 10)));
   chart.registerIndicator({
     descriptor: { id: ID, name: 'Volume Profile theo ngày', shortName: 'Daily Volume Profile',
       placement: 'overlay', category: 'volume', defaultConfig: defaults, inputs, plots: [],
@@ -453,7 +496,7 @@ export function installDailyVolumeProfile(widget, config, load) {
       const profiles = [];
       const replay = chart.isReplayActive();
       const until = replay ? chart.getReplayProgress().until ?? data.at(-1)?.time ?? 0 : Date.now();
-      for (const range of dayRanges(data, source, settings, until)) {
+      for (const range of displayedDailyRanges(data, source, settings, until)) {
         const cached = source.key === series && !replay ? history.get(range.from)?.samples : undefined;
         const day = buildDay(data, range, cached?.length ? cached : null, source.frame, source.minTick, settings);
         if (!day) continue;
@@ -497,8 +540,9 @@ export function installDailyVolumeProfile(widget, config, load) {
     const now = Date.now(), latest = Math.min(now, last.time + step);
     const ranges = new Map();
     for (const item of indicators) {
-      for (const range of dayRanges(data, source, item.params, now)) {
-        ranges.set(range.from, { ...range, end: Math.min(range.to, item.params.daySelection === 'dates' ? now : latest) });
+      for (const range of displayedDailyRanges(data, source, item.params, now)) {
+        const end = Math.min(range.to, range.selected ? now : latest);
+        if (end > (ranges.get(range.from)?.end ?? -Infinity)) ranges.set(range.from, { ...range, end });
       }
     }
     for (const from of history.keys()) if (!ranges.has(from)) history.delete(from);

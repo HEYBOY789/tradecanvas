@@ -53,6 +53,18 @@ test('selected dates use the chart cutoff and allow ranges older than loaded can
   assert.deepEqual(selectedDailyRanges(bars, '5m', 420, { ...dates, fromDate: '2026-11-31' }, at('07T12:00')), []);
 });
 
+test('recent and selected days can be shown together without duplicating overlapping profiles', async () => {
+  const { displayedDailyRanges } = await model;
+  const bars = [bar('06T02:05', 95, 107, 101), bar('07T02:10', 97, 110, 102), bar('08T02:10', 98, 111, 106)];
+  const params = { dayStart: '09:07', dayCount: 2, fromDate: '2026-11-05', toDate: '2026-11-07' };
+  const ranges = daySelection => displayedDailyRanges(bars, { frame: '5m', zone: 420 },
+    { ...params, daySelection }, at('08T12:00')).map(day => day.from);
+  assert.deepEqual(ranges('both'), [at('05T02:07'), at('06T02:07'), at('07T02:07'), at('08T02:07')]);
+  assert.deepEqual(ranges('recent'), [at('07T02:07'), at('08T02:07')]);
+  assert.deepEqual(ranges('dates'), [at('05T02:07'), at('06T02:07'), at('07T02:07')]);
+  assert.deepEqual(ranges('none'), []);
+});
+
 test('hide only the current day high and low at the configured cutoff', async t => {
   const { renderDayProfiles } = await model;
   const bars = [bar('05T23:00', 99, 111, 101), bar('06T00:00', 102, 109, 106),

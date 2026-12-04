@@ -119,12 +119,23 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
       .find(item => item.id === 'daily-volume-profile').params.dayStart), '23:07');
     await page.evaluate(() => testGrid.getWidget(0).getChart().setTimeZone('UTC'));
     await page.locator('.tcw-ind-legend-row[data-instance*="daily-volume-profile"] .tcw-ind-legend-name').click();
-    const mode = settings.locator('label').filter({ has: page.getByText('Ngày hiển thị', { exact: true }) }).locator('select');
+    const recentDays = settings.getByRole('switch', { name: 'Hiện ngày gần nhất', exact: true });
+    const selectedDays = settings.getByRole('switch', { name: 'Hiện ngày hoặc khoảng ngày', exact: true });
+    const dayCount = settings.getByLabel('Số ngày hiển thị (tối đa)', { exact: true });
     const date = settings.getByLabel('Từ ngày', { exact: true });
     const end = settings.getByLabel('Đến ngày (không bắt buộc)', { exact: true });
     assert.equal(await date.isVisible(), false);
-    await mode.selectOption('dates');
-    assert.equal(await settings.getByLabel('Số ngày hiển thị (tối đa)', { exact: true }).isVisible(), false);
+    assert.equal(await recentDays.getAttribute('aria-checked'), 'true');
+    assert.equal(await selectedDays.getAttribute('aria-checked'), 'false');
+    await selectedDays.click();
+    assert.ok(await dayCount.isVisible());
+    assert.ok(await date.isVisible());
+    await recentDays.click();
+    assert.equal(await dayCount.isVisible(), false);
+    await selectedDays.click();
+    assert.equal(await date.isVisible(), false);
+    await recentDays.click();
+    await selectedDays.click();
     await date.fill('2026-11-04');
     await date.click();
     await page.getByRole('dialog', { name: 'Từ ngày', exact: true }).locator('[data-date="2026-11-05"]').click();
@@ -141,8 +152,11 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
       const chart = testGrid.getWidget(0).getChart();
       const indicator = chart.getActiveIndicators().find(item => item.id === 'daily-volume-profile');
       const profiles = chart.getIndicatorOutput(indicator.instanceId).meta.profiles;
-      return profiles.length === 2 && profiles[0].from === from && profiles[1].to === to &&
-        profiles.every(day => day.first === -1 && day.stops.poc >= 0);
+      const selected = profiles.filter(day => day.selected);
+      return indicator.params.daySelection === 'both' && selected.length === 2 &&
+        selected[0].from === from && selected[1].to === to &&
+        selected.every(day => day.first === -1 && day.stops.poc >= 0) &&
+        profiles.some(day => !day.selected && day.from > to);
     }, { from, to }).catch(async error => {
       const state = await page.evaluate(() => {
         const chart = testGrid.getWidget(0).getChart();
@@ -164,8 +178,11 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
     await page.waitForFunction(id => {
       if (window.testGrid?.getLayoutSession().current()?.id !== id) return false;
       const item = testGrid.getWidget(0).getChart().getActiveIndicators().find(ind => ind.id === 'daily-volume-profile');
-      return item?.params.daySelection === 'dates' && item.params.fromDate === '2026-11-05' && item.params.toDate === '2026-11-06';
+      return item?.params.daySelection === 'both' && item.params.fromDate === '2026-11-05' && item.params.toDate === '2026-11-06';
     }, olderLayout.id);
+    await page.locator('.tcw-ind-legend-row[data-instance*="daily-volume-profile"] .tcw-ind-legend-name').click();
+    assert.equal(await recentDays.getAttribute('aria-checked'), 'true');
+    assert.equal(await selectedDays.getAttribute('aria-checked'), 'true');
   } finally {
     await browser.close();
   }
