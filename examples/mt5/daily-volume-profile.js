@@ -20,7 +20,7 @@ const boolean = label => ({ kind: 'boolean', label });
 const integer = (label, min, max) => ({ kind: 'int', label, min, max });
 const color = label => ({ kind: 'color', label });
 const defaults = {
-  dayStart: '00:00', dayCount: 10, rowSize: 40, valueArea: 70,
+  dayStart: '00:00', daySelection: 'recent', dayCount: 10, fromDate: '', toDate: '', rowSize: 40, valueArea: 70,
   showProfile: true, volumeMode: 'total', profileSide: 'left', profileWidth: 33,
   profileOpacity: 35, vaOpacity: 65,
   upColor: '#4f91df', downColor: '#e2706b', vaUpColor: '#38b8c8', vaDownColor: '#ef6461',
@@ -29,7 +29,10 @@ const defaults = {
 };
 const inputs = {
   dayStart: { kind: 'text', label: 'Giờ bắt đầu ngày (múi giờ chart)' },
+  daySelection: choice('Ngày hiển thị', [['recent', 'Ngày gần nhất'], ['dates', 'Ngày hoặc khoảng ngày']]),
   dayCount: integer('Số ngày hiển thị (tối đa)', 1, 30),
+  fromDate: { kind: 'text', label: 'Từ ngày' },
+  toDate: { kind: 'text', label: 'Đến ngày (không bắt buộc)' },
   rowSize: integer('Số hàng giá', 2, 150),
   valueArea: integer('Value Area (%)', 1, 100),
   showProfile: boolean('Hiện histogram'),
@@ -91,14 +94,49 @@ export function dailyRanges(data, frame, zone, start, count) {
   return ranges.reverse();
 }
 
+function calendarDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const wall = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(wall) && new Date(wall).toISOString().slice(0, 10) === value ? wall : NaN;
+}
+
+function barAtOrAfter(data, time) {
+  let low = 0, high = data.length;
+  while (low < high) {
+    const index = Math.floor((low + high) / 2);
+    if (data[index].time < time) low = index + 1;
+    else high = index;
+  }
+  return low;
+}
+
+export function selectedDailyRanges(data, frame, zone, params, until) {
+  const step = timeframeToMs(frame);
+  const start = calendarDate(params.fromDate), end = calendarDate(params.toDate || params.fromDate);
+  const clock = CLOCK_PATTERN.exec(params.dayStart || defaults.dayStart);
+  if (!(step > 0 && step < DAY && start <= end) || !clock) return [];
+  const offset = (Number(clock[1]) * 60 + Number(clock[2])) * MINUTE;
+  const ranges = [];
+  for (let wall = start + offset; wall <= end + offset; wall += DAY) {
+    const from = wallToUtc(wall, zone);
+    if (from >= until) break;
+    const to = wallToUtc(wall + DAY, zone);
+    let first = barAtOrAfter(data, from);
+    if (first > 0 && data[first - 1].time + step > from) first--;
+    const last = barAtOrAfter(data, to) - 1;
+    ranges.push({ from, to, first: first <= last ? first : -1, last: first <= last ? last : -1 });
+  }
+  return ranges;
+}
+
 export function buildDay(data, range, minutes, frame, minTick, options) {
   const duration = timeframeToMs(frame);
-  const coarse = data.slice(range.first, range.last + 1);
   // Use chart candles as a temporary fallback only when they fit wholly inside
   // the day. A candle spanning the custom boundary needs minute data.
   const samples = minutes
     ? minutes.filter(bar => bar.time >= range.from && bar.time < range.to)
-    : coarse.filter(bar => bar.time >= range.from && bar.time + duration <= range.to);
+    : range.first < 0 ? [] : data.slice(range.first, range.last + 1)
+      .filter(bar => bar.time >= range.from && bar.time + duration <= range.to);
   const profile = buildVolumeProfile(samples, empty, minTick, options);
   if (!profile) return null;
   return { ...range, profile, close: samples.at(-1).close };
@@ -134,6 +172,12 @@ export function renderDayProfiles(ctx, { meta }, viewport, style, { theme }, cha
   ctx.clip();
   const painted = [];
   for (const day of profiles) {
+    if (day.first < 0) {
+      if (data.length && day.to <= data[0].time) {
+        painted.push({ day, p: day.profile, left: rect.x, edge: rect.x });
+      }
+      continue;
+    }
     const left = point(Math.max(day.from, data[day.first].time), day.first);
     const edge = point(Math.min(day.to, data[day.last].time + step), day.last);
     if (left >= right) continue;
@@ -206,8 +250,106 @@ function clockSelect(label, count, selected) {
   return select;
 }
 
-function installDayClock(widget) {
+function installDateFields(section, chart, goTo) {
+  const fields = [...section.querySelectorAll(':scope > label.tcw-settings-row')];
+  const row = key => fields.find(field => field.querySelector('.tcw-settings-label')?.textContent === inputs[key].label);
+  const mode = row('daySelection')?.querySelector('select');
+  const count = row('dayCount');
+  const startRow = row('fromDate'), endRow = row('toDate');
+  const startValue = startRow?.querySelector('input'), endValue = endRow?.querySelector('input');
+  if (!mode || !count || !startValue || !endValue) return;
+  section.dataset.mt5DailyDates = '';
+  function picker(stored) {
+    const field = stored.cloneNode();
+    field.type = 'date';
+    field.value = stored.value;
+    field.setAttribute('aria-label', stored.previousElementSibling.textContent);
+    stored.type = 'hidden';
+    stored.after(field);
+    const commit = () => {
+      if (stored.value === field.value) return;
+      stored.value = field.value;
+      stored.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    field.addEventListener('input', commit);
+    field.addEventListener('change', commit);
+    return { field, commit };
+  }
+  const fromPicker = picker(startValue), toPicker = picker(endValue);
+  const { field: start } = fromPicker, { field: end } = toPicker;
+  section.addEventListener('mt5DailyCalendarPick', () => {
+    fromPicker.commit();
+    toPicker.commit();
+    refresh();
+  });
+  const actions = document.createElement('div');
+  actions.className = 'tcw-settings-row mt5-daily-date-actions';
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'tcw-btn';
+  clear.textContent = 'Bỏ ngày kết thúc';
+  clear.addEventListener('click', () => {
+    end.value = '';
+    end.dispatchEvent(new Event('change', { bubbles: true }));
+    end.focus({ preventScroll: true });
+  });
+  const locate = document.createElement('button');
+  locate.type = 'button';
+  locate.className = 'tcw-btn';
+  locate.textContent = 'Đi tới khoảng đã chọn';
+  let busy = false;
+  const dialog = section.closest('.tcw-indi');
+  const timeFields = section.querySelectorAll('.mt5-daily-profile-clock select');
+  const settings = () => ({ dayStart: Array.from(timeFields, field => field.value).join(':'),
+    fromDate: start.value, toDate: end.value });
+  locate.addEventListener('click', async () => {
+    const values = settings();
+    const stay = () => section.isConnected && dialog.getClientRects().length > 0 &&
+      mode.value === 'dates' && Object.entries(settings()).every(([key, value]) => values[key] === value);
+    busy = true;
+    refresh();
+    try {
+      if (await goTo(values, stay) && stay()) dialog.querySelector('[data-act="ok"]')?.click();
+    } finally {
+      busy = false;
+      refresh();
+    }
+  });
+  actions.append(clear, locate);
+  endRow.after(actions);
+
+  function refresh() {
+    const selected = mode.value === 'dates';
+    count.hidden = selected;
+    startRow.hidden = endRow.hidden = actions.hidden = !selected;
+    clear.hidden = !end.value;
+    end.min = start.value;
+    const { year, month, day } = timeParts(Date.now(), chart.getEffectiveTimeZone());
+    start.max = end.max = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
+    start.setCustomValidity('');
+    end.setCustomValidity(end.value && end.value < start.value ? 'Ngày kết thúc phải từ ngày bắt đầu trở đi.' : '');
+    locate.disabled = busy || !start.value || !start.validity.valid || !end.validity.valid;
+    locate.textContent = busy ? 'Đang tải lịch sử…' : 'Đi tới khoảng đã chọn';
+  }
+  for (const field of [mode, start, end]) field.addEventListener('change', refresh);
+  refresh();
+}
+
+function installDaySettings(widget, goTo) {
   const hosts = [widget.root, widget.portal];
+  const sections = '.tcw-indi .tcw-modal-body > .tcw-settings-section';
+  const onCalendarClick = event => {
+    const calendar = event.target.closest?.('.tcw-calendar');
+    if (!calendar || ![inputs.fromDate.label, inputs.toDate.label].includes(calendar.getAttribute('aria-label'))) return;
+    // Read the picked date after the widget's calendar handles the click.
+    requestAnimationFrame(() => {
+      for (const host of hosts) {
+        for (const section of host.querySelectorAll(sections + '[data-mt5-daily-dates]')) {
+          if (section.getClientRects().length) section.dispatchEvent(new Event('mt5DailyCalendarPick'));
+        }
+      }
+    });
+  };
   const observer = new MutationObserver(() => {
     for (const host of hosts) {
       for (const field of host.querySelectorAll('.tcw-indi label > input[type="text"]')) {
@@ -243,15 +385,24 @@ function installDayClock(widget) {
         original.after(row);
         if (focused) hours.focus({ preventScroll: true });
       }
+      for (const section of host.querySelectorAll(sections + ':not([data-mt5-daily-dates])')) {
+        installDateFields(section, widget.getChart(), goTo);
+      }
     }
   });
-  for (const host of hosts) observer.observe(host, { childList: true, subtree: true });
-  return () => observer.disconnect();
+  for (const host of hosts) {
+    observer.observe(host, { childList: true, subtree: true });
+    host.addEventListener('click', onCalendarClick, true);
+  }
+  return () => {
+    observer.disconnect();
+    for (const host of hosts) host.removeEventListener('click', onCalendarClick, true);
+  };
 }
 
 export function installDailyVolumeProfile(widget, config, load) {
   const chart = widget.getChart();
-  const closeClock = installDayClock(widget);
+  const closeSettings = installDaySettings(widget, goTo);
   const instances = () => chart.getActiveIndicators().filter(item => item.id === ID && item.visible);
   const history = new Map();
   let series, timer, inflight, disposed = false;
@@ -263,8 +414,35 @@ export function installDailyVolumeProfile(widget, config, load) {
     return { frame, broker, symbol: info.symbol || symbol, zone: chart.getEffectiveTimeZone(),
       key: JSON.stringify([symbol, broker, frame]), minTick: info.minTick > 0 ? info.minTick : 10 ** -(info.pricePrecision ?? 2) };
   }
-  const dayRanges = (data, { frame, zone }, params) =>
-    dailyRanges(data, frame, zone, params.dayStart, Math.min(30, getIntParam({ params }, 'dayCount', 10)));
+  function goToBounds(params, source) {
+    const range = selectedDailyRanges([], source.frame, source.zone, params, Date.now());
+    return range.length ? { from: range[0].from, to: Math.min(Date.now(), range.at(-1).to) } : null;
+  }
+  async function goTo(params, stay) {
+    const source = context();
+    const bounds = goToBounds(params, source);
+    if (!bounds) { widget.toast('Chọn khoảng ngày hợp lệ trên khung intraday.', 'error'); return false; }
+    const current = () => !disposed && stay() && source.key === context().key && source.zone === context().zone;
+    try {
+      while (current() && chart.getData()[0]?.time > bounds.from && chart.hasMoreHistory()) {
+        if (!await chart.loadMoreHistory()) break;
+      }
+      if (!current()) return false;
+      const data = chart.getData();
+      const first = barAtOrAfter(data, bounds.from);
+      if (data[first] && data[first].time < bounds.to) {
+        chart.setVisibleRange(bounds.from, bounds.to);
+        return true;
+      }
+    } catch {
+      if (!current()) return false;
+    }
+    widget.toast('MT5 chưa có nến chart cho khoảng ngày đã chọn.', 'error');
+    return false;
+  }
+  const dayRanges = (data, { frame, zone }, params, until) => params.daySelection === 'dates'
+    ? selectedDailyRanges(data, frame, zone, params, until)
+    : dailyRanges(data, frame, zone, params.dayStart, Math.min(30, getIntParam({ params }, 'dayCount', 10)));
   chart.registerIndicator({
     descriptor: { id: ID, name: 'Volume Profile theo ngày', shortName: 'Daily Volume Profile',
       placement: 'overlay', category: 'volume', defaultConfig: defaults, inputs, plots: [],
@@ -274,7 +452,8 @@ export function installDailyVolumeProfile(widget, config, load) {
       const source = context();
       const profiles = [];
       const replay = chart.isReplayActive();
-      for (const range of dayRanges(data, source, settings)) {
+      const until = replay ? chart.getReplayProgress().until ?? data.at(-1)?.time ?? 0 : Date.now();
+      for (const range of dayRanges(data, source, settings, until)) {
         const cached = source.key === series && !replay ? history.get(range.from)?.samples : undefined;
         const day = buildDay(data, range, cached?.length ? cached : null, source.frame, source.minTick, settings);
         if (!day) continue;
@@ -282,7 +461,7 @@ export function installDailyVolumeProfile(widget, config, load) {
         if (range.to <= data.at(-1).time) {
           for (const [key, , field] of levels) {
             const mode = settings[key + 'Extend'];
-            if (settings[key + 'Show'] && mode !== 'none') {
+            if (settings[key + 'Show'] && mode !== 'none' && (mode === 'last' || range.to >= data[0].time)) {
               day.stops[key] = extensionIndex(data, range.last, day.profile[field], mode, day.close);
             }
           }
@@ -318,12 +497,14 @@ export function installDailyVolumeProfile(widget, config, load) {
     const now = Date.now(), latest = Math.min(now, last.time + step);
     const ranges = new Map();
     for (const item of indicators) {
-      for (const range of dayRanges(data, source, item.params)) ranges.set(range.from, range);
+      for (const range of dayRanges(data, source, item.params, now)) {
+        ranges.set(range.from, { ...range, end: Math.min(range.to, item.params.daySelection === 'dates' ? now : latest) });
+      }
     }
     for (const from of history.keys()) if (!ranges.has(from)) history.delete(from);
     let next = Infinity;
     for (const range of [...ranges.values()].sort((a, b) => b.from - a.from)) {
-      const end = Math.min(range.to, latest);
+      const { end } = range;
       if (end <= range.from) continue;
       const entry = history.get(range.from) ?? { closed: [], cursor: range.from, next: 0 };
       history.set(range.from, entry);
@@ -369,7 +550,7 @@ export function installDailyVolumeProfile(widget, config, load) {
     disposed = true;
     clearTimeout(timer);
     inflight?.abort();
-    closeClock();
+    closeSettings();
     for (const event of events) chart.off(event, changed);
     chart.setTimeZone = setTimeZone;
   };

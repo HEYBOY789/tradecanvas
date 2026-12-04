@@ -10,6 +10,19 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
     page.setDefaultTimeout(10000);
     await mockMarket(page);
     const requests = [];
+    let olderPages = 0;
+    await page.route('**/api/bars?**', route => {
+      const params = new URL(route.request().url()).searchParams;
+      if (!params.has('before')) return route.fallback();
+      olderPages++;
+      const step = 300_000;
+      const before = Number(params.get('before'));
+      const bars = Array.from({ length: 600 }, (_, index) => {
+        const price = 3800 + Math.sin(index / 17) * 12;
+        return { time: before - (600 - index) * step, open: price, close: price + .2, high: price + 2, low: price - 2, volume: 130 };
+      });
+      return route.fulfill({ json: { reset: true, server: 'Fixture', bars } });
+    });
     await page.route('**/api/profile-bars?**', route => {
       const query = new URL(route.request().url()).searchParams;
       const from = Number(query.get('from')), to = Number(query.get('to'));
@@ -104,6 +117,55 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => testGrid.getWidget(0).getChart().getActiveIndicators()
       .find(item => item.id === 'daily-volume-profile').params.dayStart), '23:07');
+    await page.evaluate(() => testGrid.getWidget(0).getChart().setTimeZone('UTC'));
+    await page.locator('.tcw-ind-legend-row[data-instance*="daily-volume-profile"] .tcw-ind-legend-name').click();
+    const mode = settings.locator('label').filter({ has: page.getByText('Ngày hiển thị', { exact: true }) }).locator('select');
+    const date = settings.getByLabel('Từ ngày', { exact: true });
+    const end = settings.getByLabel('Đến ngày (không bắt buộc)', { exact: true });
+    assert.equal(await date.isVisible(), false);
+    await mode.selectOption('dates');
+    assert.equal(await settings.getByLabel('Số ngày hiển thị (tối đa)', { exact: true }).isVisible(), false);
+    await date.fill('2026-11-04');
+    await date.click();
+    await page.getByRole('dialog', { name: 'Từ ngày', exact: true }).locator('[data-date="2026-11-05"]').click();
+    assert.equal(await date.inputValue(), '2026-11-05');
+    await page.waitForFunction(() => {
+      const chart = testGrid.getWidget(0).getChart();
+      const item = chart.getActiveIndicators().find(ind => ind.id === 'daily-volume-profile');
+      return item.params.fromDate === '2026-11-05';
+    });
+    await end.fill('2026-11-06');
+    const from = Date.UTC(2026, 10, 5, 23, 7);
+    const to = Date.UTC(2026, 10, 7, 23, 7);
+    await page.waitForFunction(({ from, to }) => {
+      const chart = testGrid.getWidget(0).getChart();
+      const indicator = chart.getActiveIndicators().find(item => item.id === 'daily-volume-profile');
+      const profiles = chart.getIndicatorOutput(indicator.instanceId).meta.profiles;
+      return profiles.length === 2 && profiles[0].from === from && profiles[1].to === to &&
+        profiles.every(day => day.first === -1 && day.stops.poc >= 0);
+    }, { from, to }).catch(async error => {
+      const state = await page.evaluate(() => {
+        const chart = testGrid.getWidget(0).getChart();
+        const item = chart.getActiveIndicators().find(ind => ind.id === 'daily-volume-profile');
+        const { profiles } = chart.getIndicatorOutput(item.instanceId).meta;
+        return { params: item.params, first: chart.getData()[0].time,
+          profiles: profiles.map(({ from, to, first, stops }) => ({ from, to, first, stops })) };
+      });
+      throw new Error(`${error.message} ${JSON.stringify({ state, requests: requests.slice(-5) })}`);
+    });
+    assert.ok(requests.some(r => r.frame === '1m' && r.from === from && r.to === from + 86400000));
+    const pagesBefore = olderPages;
+    await settings.getByRole('button', { name: 'Đi tới khoảng đã chọn', exact: true }).click();
+    await page.waitForFunction(from => testGrid.getWidget(0).getChart().getData()[0].time <= from, from);
+    await settings.waitFor({ state: 'hidden' });
+    assert.ok(olderPages > pagesBefore);
+    const olderLayout = await page.evaluate(() => testGrid.getLayoutSession().saveAs('Daily VP past range'));
+    await page.reload();
+    await page.waitForFunction(id => {
+      if (window.testGrid?.getLayoutSession().current()?.id !== id) return false;
+      const item = testGrid.getWidget(0).getChart().getActiveIndicators().find(ind => ind.id === 'daily-volume-profile');
+      return item?.params.daySelection === 'dates' && item.params.fromDate === '2026-11-05' && item.params.toDate === '2026-11-06';
+    }, olderLayout.id);
   } finally {
     await browser.close();
   }

@@ -39,6 +39,20 @@ test('empty calendar days do not use up the history count', async () => {
   ]);
 });
 
+test('selected dates use the chart cutoff and allow ranges older than loaded candles', async () => {
+  const { selectedDailyRanges } = await model;
+  const dates = { dayStart: '09:07', fromDate: '2026-11-05', toDate: '2026-11-06' };
+  const bars = [bar('06T02:05', 95, 107, 101), bar('06T02:10', 97, 110, 102), bar('07T02:10', 98, 111, 106)];
+  const [first, second] = selectedDailyRanges(bars, '5m', 420, dates, at('07T12:00'));
+  assert.deepEqual(first, { from: at('05T02:07'), to: at('06T02:07'), first: 0, last: 0 });
+  assert.deepEqual(second, { from: at('06T02:07'), to: at('07T02:07'), first: 0, last: 1 });
+  assert.deepEqual(selectedDailyRanges([], '5m', 420, { ...dates, toDate: '' }, at('07T12:00')), [
+    { from: first.from, to: first.to, first: -1, last: -1 },
+  ]);
+  assert.deepEqual(selectedDailyRanges(bars, '5m', 420, { ...dates, toDate: '2026-11-04' }, at('07T12:00')), []);
+  assert.deepEqual(selectedDailyRanges(bars, '5m', 420, { ...dates, fromDate: '2026-11-31' }, at('07T12:00')), []);
+});
+
 test('hide only the current day high and low at the configured cutoff', async t => {
   const { renderDayProfiles } = await model;
   const bars = [bar('05T23:00', 99, 111, 101), bar('06T00:00', 102, 109, 106),
