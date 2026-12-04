@@ -6,6 +6,7 @@ import { renderProfileHistogram } from './fixed-range-profile.js';
 const ID = 'daily-volume-profile';
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+const CLOCK_PATTERN = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const empty = new Map();
 const levels = [
   ['poc', 'POC', 'pocPrice', '#f2a93b', true],
@@ -28,7 +29,7 @@ const defaults = {
 };
 const inputs = {
   dayStart: { kind: 'text', label: 'Giờ bắt đầu ngày (múi giờ chart)' },
-  dayCount: integer('Số ngày có dữ liệu', 1, 30),
+  dayCount: integer('Số ngày hiển thị (tối đa)', 1, 30),
   rowSize: integer('Số hàng giá', 2, 150),
   valueArea: integer('Value Area (%)', 1, 100),
   showProfile: boolean('Hiện histogram'),
@@ -66,7 +67,7 @@ function dayBounds(at, zone, minute) {
 export function dailyRanges(data, frame, zone, start, count) {
   const duration = timeframeToMs(frame);
   if (!(duration > 0 && duration < DAY) || !data.length) return [];
-  const time = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(start || defaults.dayStart);
+  const time = CLOCK_PATTERN.exec(start || defaults.dayStart);
   if (!time) return [];
   const minute = Number(time[1]) * 60 + Number(time[2]);
   const ranges = [];
@@ -190,20 +191,63 @@ function renderDayProfiles(ctx, { meta }, viewport, style, { theme }, chart) {
   ctx.restore();
 }
 
-export function installDailyVolumeProfile(widget, config, load) {
-  const chart = widget.getChart();
-  const settingsHosts = [widget.root, widget.portal];
-  const clockObserver = new MutationObserver(() => {
-    for (const host of settingsHosts) {
+function clockSelect(label, count, selected) {
+  const select = document.createElement('select');
+  select.className = 'tcw-indi-input tcw-indi-select';
+  select.setAttribute('aria-label', label);
+  for (let i = 0; i < count; i++) {
+    const value = String(i).padStart(2, '0');
+    select.add(new Option(value, value, false, i === selected));
+  }
+  return select;
+}
+
+function installDayClock(widget) {
+  const hosts = [widget.root, widget.portal];
+  const observer = new MutationObserver(() => {
+    for (const host of hosts) {
       for (const field of host.querySelectorAll('.tcw-indi label > input[type="text"]')) {
-        if (field.previousElementSibling?.textContent !== inputs.dayStart.label) continue;
-        const value = field.value;
-        field.type = 'time';
-        field.value = value;
+        const caption = field.previousElementSibling;
+        if (caption?.textContent !== inputs.dayStart.label) continue;
+        const original = field.parentElement;
+        const row = document.createElement('div');
+        row.className = original.className;
+        const group = document.createElement('div');
+        group.className = 'mt5-daily-profile-clock';
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', inputs.dayStart.label);
+        const parsed = CLOCK_PATTERN.exec(field.value);
+        const hours = clockSelect('Giờ bắt đầu (24 giờ)', 24, Number(parsed?.[1] ?? 0));
+        const minutes = clockSelect('Phút bắt đầu', 60, Number(parsed?.[2] ?? 0));
+        const separator = document.createElement('span');
+        separator.textContent = ':';
+        separator.setAttribute('aria-hidden', 'true');
+        group.append(hours, separator, minutes);
+        row.append(caption.cloneNode(true), group);
+        const change = () => {
+          const value = hours.value + ':' + minutes.value;
+          if (field.value === value) return;
+          field.value = value;
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        hours.addEventListener('change', change);
+        minutes.addEventListener('change', change);
+        const focused = document.activeElement === field;
+        // Let the original widget field own the setting and its OK/Cancel lifecycle.
+        field.type = 'hidden';
+        original.hidden = true;
+        original.after(row);
+        if (focused) hours.focus({ preventScroll: true });
       }
     }
   });
-  for (const host of settingsHosts) clockObserver.observe(host, { childList: true, subtree: true });
+  for (const host of hosts) observer.observe(host, { childList: true, subtree: true });
+  return () => observer.disconnect();
+}
+
+export function installDailyVolumeProfile(widget, config, load) {
+  const chart = widget.getChart();
+  const closeClock = installDayClock(widget);
   const instances = () => chart.getActiveIndicators().filter(item => item.id === ID && item.visible);
   const history = new Map();
   let series, timer, inflight, disposed = false;
@@ -321,7 +365,7 @@ export function installDailyVolumeProfile(widget, config, load) {
     disposed = true;
     clearTimeout(timer);
     inflight?.abort();
-    clockObserver.disconnect();
+    closeClock();
     for (const event of events) chart.off(event, changed);
     chart.setTimeZone = setTimeZone;
   };
