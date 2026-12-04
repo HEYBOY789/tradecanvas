@@ -97,10 +97,61 @@ test('Volume Profile Bands can be added, styled, and reopened from a saved layou
     });
     assert.deepEqual(restored.params, {
       period: 24, rows: 40, valueArea: 70, source: 'chart',
+      rangeMode: 'bars', daysBack: 5, dates: '', startTime: '00:00', display: 'developing',
       vahWidth: 2, pocWidth: 2.5, valWidth: 3, showFill: false, fillColor: '#225588',
     });
     assert.deepEqual(restored.colors.slice(0, 3), Object.values(colors));
     assert.ok(restored.count > 100 && restored.ordered);
+
+    await page.evaluate(() => testGrid.getWidget(0).getChart().setTimeZone('UTC'));
+    await row.locator('.tcw-ind-legend-name').click();
+    const choice = label => settings.locator('label').filter({ has: page.getByText(label, { exact: true }) }).locator('select');
+    const profileRequests = lowerRequests.length;
+    await choice('Vùng tính').selectOption('dates');
+    await choice('Cách hiển thị').selectOption('horizontal');
+    await settings.getByLabel('Giờ bắt đầu (HH:mm, múi giờ chart)', { exact: true }).fill('08:07');
+    await settings.getByLabel('Ngày hoặc khoảng ngày (VD 5/11 - 6/11/2026)', { exact: true }).fill('5/11 - 6/11/2026');
+    await settings.locator('[data-act="ok"]').click();
+    await page.waitForFunction(() => {
+      const chart = testGrid.getWidget(0).getChart();
+      const band = chart.getActiveIndicators().find(item => item.id === 'volume-profile-bands');
+      const result = chart.getIndicatorOutput(band.instanceId);
+      return result?.meta.horizontal && result.series.every(p => p === result.meta.horizontal);
+    });
+    assert.deepEqual(lowerRequests.slice(profileRequests), [{
+      frame: '1m', from: Date.UTC(2026, 10, 5, 8, 7), to: Date.UTC(2026, 10, 7, 8, 7),
+    }]);
+    const shifted = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/profile-bars' && Number(url.searchParams.get('from')) === Date.UTC(2026, 10, 5, 1, 7);
+    });
+    await page.evaluate(() => testGrid.getWidget(0).getChart().setTimeZone(420));
+    await shifted;
+    const historical = await page.evaluate(() => testGrid.getLayoutSession().saveAs('Historical Volume Profile Bands test'));
+    await page.reload();
+    await page.waitForFunction(id => {
+      if (window.testGrid?.getLayoutSession().current()?.id !== id) return false;
+      const chart = testGrid.getWidget(0).getChart();
+      const band = chart.getActiveIndicators().find(item => item.id === 'volume-profile-bands');
+      return band?.params.dates === '5/11 - 6/11/2026' && band.params.startTime === '08:07' &&
+        chart.getIndicatorOutput(band.instanceId)?.meta.horizontal;
+    }, historical.id);
+
+    await page.clock.setFixedTime(new Date(Date.UTC(2026, 10, 17, 12)));
+    await page.evaluate(() => {
+      const chart = testGrid.getWidget(0).getChart();
+      chart.setTimeZone('UTC');
+      const band = chart.getActiveIndicators().find(item => item.id === 'volume-profile-bands');
+      chart.updateIndicator(band.instanceId, { rangeMode: 'days', daysBack: 5 });
+    });
+    const first = Date.UTC(2026, 10, 12, 8, 7);
+    const middle = first + 5000 * 60_000;
+    const end = Date.UTC(2026, 10, 17, 12);
+    await page.waitForResponse(response => {
+      const q = new URL(response.url()).searchParams;
+      return Number(q.get('from')) === middle && Number(q.get('to')) === end;
+    });
+    assert.ok(lowerRequests.some(request => request.from === first && request.to === middle));
   } finally {
     await browser.close();
   }

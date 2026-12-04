@@ -1,10 +1,12 @@
 import { inkOn } from '@tradecanvas/commons';
 import { getIntParam, getNumberParam, renderPlots } from '@tradecanvas/core';
 import { buildVolumeProfile, candleEnd, groupLowerBars, profileLowerPlan } from './fixed-range-profile-model.js';
+import { createProfileDateSource } from './volume-profile-range.js';
 
 const ID = 'volume-profile-bands';
 const defaults = {
   period: 100, rows: 40, valueArea: 70, source: 'auto',
+  rangeMode: 'bars', daysBack: 5, dates: '', startTime: '00:00', display: 'developing',
   vahWidth: 0, pocWidth: 0, valWidth: 0,
   showFill: true, fillColor: '#7296d4',
 };
@@ -16,32 +18,72 @@ const plots = [
   { key: 'val', title: 'VAL', color: 2 },
 ];
 const widthInput = level => ({ kind: 'number', label: `Độ dày ${level} (px, 0 = theo Kiểu)`, min: 0, max: 8, step: .5 });
+const noLowerBars = new Map();
+const usesDates = params => params.rangeMode === 'days' || params.rangeMode === 'dates';
+
+function levelPoint(profile) {
+  return profile ? { vah: profile.vah, poc: profile.pocPrice, val: profile.val } : null;
+}
+
+function datePoints(data, frame, date, minTick, options, horizontal) {
+  if (!date) return { at: () => null, levels: null };
+  const { range } = date;
+  const samples = date.samples.filter(bar => bar.time >= range.from && bar.time < range.to);
+  const profile = buildVolumeProfile(samples, noLowerBars, minTick, { ...options, develop: !horizontal });
+  if (!profile) return { at: () => null, levels: null };
+  const levels = levelPoint(profile);
+  if (horizontal) return { at: () => levels, levels };
+  let index = 0;
+  return { levels: null, at(i) {
+    const start = data[i].time;
+    const end = Math.min(candleEnd(start, frame), data[i + 1]?.time ?? Infinity);
+    if (start >= range.to || end <= range.from) return null;
+    while (index < samples.length && samples[index].time < end) index++;
+    return levelPoint(profile.developing[index - 1]);
+  } };
+}
 
 function recalculate(data, config, output, from, source) {
   const period = Math.min(500, getIntParam(config, 'period', defaults.period, 2));
   const rowSize = Math.min(150, getIntParam(config, 'rows', defaults.rows, 2));
   const valueArea = Math.min(100, Math.max(1, getNumberParam(config, 'valueArea', defaults.valueArea)));
+  const dated = usesDates(config.params);
+  const horizontal = config.params.display === 'horizontal';
+  if (dated || horizontal) from = 0;
+  const options = { rowSize, valueArea };
   const { values, series, meta } = output;
   const lowerByBar = new Map();
-  if (config.params.source !== 'chart' && source?.lowerBars) {
-    for (let i = Math.max(0, from - period + 1); i < data.length - 1; i++) {
+  if (!dated && config.params.source !== 'chart' && source?.lowerBars) {
+    const start = horizontal ? data.length - period : from - period + 1;
+    for (let i = Math.max(0, start); i < data.length - 1; i++) {
       const bar = data[i];
       const entry = source.lowerBars.get(bar.time);
       if (entry?.bars && entry.volume === bar.volume) lowerByBar.set(bar.time, entry.bars);
     }
   }
   const minTick = source?.minTick ?? null;
+  let points;
+  if (dated) {
+    points = datePoints(data, source?.frame, source?.date, minTick, options, horizontal);
+  } else if (horizontal) {
+    const profile = data.length < period ? null : buildVolumeProfile(data.slice(-period), lowerByBar, minTick, options);
+    const levels = levelPoint(profile);
+    points = { at: () => levels, levels };
+  } else {
+    points = { at(i) {
+      const start = i - period + 1;
+      return start < 0 ? null : levelPoint(buildVolumeProfile(data.slice(start, i + 1), lowerByBar, minTick, options));
+    }, levels: null };
+  }
   for (let i = from; i < meta.times.length; i++) values.delete(meta.times[i]);
   meta.times.length = series.length = data.length;
   for (let i = from; i < data.length; i++) {
     const time = meta.times[i] = data[i].time;
-    const start = i - period + 1;
-    const profile = start < 0 ? null
-      : buildVolumeProfile(data.slice(start, i + 1), lowerByBar, minTick, { rowSize, valueArea });
-    const point = profile ? { vah: profile.vah, poc: profile.pocPrice, val: profile.val } : null;
+    const point = points.at(i);
     series[i] = point;
     if (point) values.set(time, point);
   }
+  meta.horizontal = points.levels;
   meta.widths = plots.map(({ key }) => Math.min(8, Math.max(0, getNumberParam(config, key + 'Width', 0))));
   const color = config.params.fillColor;
   meta.fillColor = /^#[0-9a-f]{6}$/i.test(color) ? color : defaults.fillColor;
@@ -55,7 +97,17 @@ const descriptor = {
   defaultConfig: defaults,
   defaultStyle: theme => ({ colors: inkOn(theme.background, '#fff', '#000') === '#fff' ? dark : light, lineWidths: [1.5] }),
   inputs: {
+    rangeMode: { kind: 'choice', label: 'Vùng tính', options: [
+      { value: 'bars', label: 'Theo số nến' }, { value: 'days', label: 'Theo số ngày lùi' },
+      { value: 'dates', label: 'Ngày hoặc khoảng ngày cụ thể' },
+    ] },
     period: { kind: 'int', label: 'Số nến tính Volume Profile', min: 2, max: 500 },
+    daysBack: { kind: 'int', label: 'Số ngày lùi', min: 0, max: 3650 },
+    dates: { kind: 'text', label: 'Ngày hoặc khoảng ngày (VD 5/11 - 6/11/2026)' },
+    startTime: { kind: 'text', label: 'Giờ bắt đầu (HH:mm, múi giờ chart)' },
+    display: { kind: 'choice', label: 'Cách hiển thị', options: [
+      { value: 'developing', label: 'Theo từng nến' }, { value: 'horizontal', label: 'Ba đường ngang' },
+    ] },
     rows: { kind: 'int', label: 'Số hàng giá', min: 2, max: 150 },
     valueArea: { kind: 'number', label: 'Tỷ lệ Value Area (%)', min: 1, max: 100, step: 1 },
     source: { kind: 'choice', label: 'Khung tính', options: [
@@ -71,22 +123,29 @@ const descriptor = {
 };
 
 function render(ctx, output, viewport, style) {
-  const { widths, fillColor, showFill } = output.meta;
+  const { widths, fillColor, showFill, horizontal } = output.meta;
   const lineWidths = widths.map((width, i) => width || style.lineWidths[i] || style.lineWidths[0]);
   const fills = showFill ? [{ between: ['vah', 'val'], color: 3, opacity: .07 }] : [];
   const colors = [0, 1, 2].map(i => style.colors[i] ?? style.colors[0]).concat(fillColor);
-  renderPlots(ctx, output, viewport, { ...style, colors, lineWidths }, plots, fills);
+  const look = { ...style, colors, lineWidths };
+  if (horizontal) {
+    const width = viewport.chartRect.width;
+    const span = { ...viewport, offset: width / 2, barWidth: width, barSpacing: 0, visibleRange: { from: 0, to: 1 } };
+    renderPlots(ctx, { series: [horizontal, horizontal] }, span, look, plots, fills);
+  } else {
+    renderPlots(ctx, output, viewport, look, plots, fills);
+  }
 }
 
 export function createVolumeProfileBands(readSource) {
   return {
     descriptor, render,
     calculate(data, config) {
-      return recalculate(data, config, { values: new Map(), series: [], meta: { times: [] } }, 0, readSource?.());
+      return recalculate(data, config, { values: new Map(), series: [], meta: { times: [] } }, 0, readSource?.(config.params));
     },
     update(data, config, output, from) {
       if (from > output.series.length || from > data.length) return null;
-      return recalculate(data, config, output, from, readSource?.());
+      return recalculate(data, config, output, from, readSource?.(config.params));
     },
   };
 }
@@ -94,8 +153,8 @@ export function createVolumeProfileBands(readSource) {
 export function installVolumeProfileBands(widget, config, load) {
   const chart = widget.getChart();
   let state, timer, disposed = false;
-  const autoInstances = () => chart.getActiveIndicators().filter(item =>
-    item.id === ID && item.visible && item.params.source !== 'chart');
+  const instances = () => chart.getActiveIndicators().filter(item => item.id === ID && item.visible);
+  const autoInstances = () => instances().filter(item => !usesDates(item.params) && item.params.source !== 'chart');
   function context() {
     const symbol = widget.getSymbol();
     const resolved = chart.getSymbolInfo();
@@ -105,9 +164,11 @@ export function installVolumeProfileBands(widget, config, load) {
     const minTick = info.minTick > 0 ? info.minTick : 10 ** -(info.pricePrecision ?? 2);
     return { symbol: info.symbol || symbol, broker, frame, minTick, key: JSON.stringify([symbol, broker, frame]) };
   }
-  chart.registerIndicator(createVolumeProfileBands(() => {
-    const { key, minTick } = context();
-    return { minTick, lowerBars: state?.key === key && !chart.isReplayActive() ? state.lowerBars : null };
+  const dates = createProfileDateSource(widget, context, () => instances().filter(item => usesDates(item.params)), load);
+  chart.registerIndicator(createVolumeProfileBands(params => {
+    const { key, minTick, frame } = context();
+    const date = usesDates(params) ? dates.read(params) : null;
+    return { date, frame, minTick, lowerBars: state?.key === key && !chart.isReplayActive() ? state.lowerBars : null };
   }));
 
   function schedule(delay = 0) {
@@ -166,12 +227,16 @@ export function installVolumeProfileBands(widget, config, load) {
 
   const events = ['indicatorAdd', 'indicatorRemove', 'indicatorChange', 'dataUpdate', 'historyLoad',
     'symbolChange', 'symbolInfoChange', 'timeframeChange', 'replayState'];
-  const changed = () => schedule();
+  const changed = () => {
+    schedule();
+    dates.schedule();
+  };
   for (const event of events) chart.on(event, changed);
   return () => {
     disposed = true;
     clearTimeout(timer);
     state?.controller?.abort();
+    dates.dispose();
     for (const event of events) chart.off(event, changed);
   };
 }

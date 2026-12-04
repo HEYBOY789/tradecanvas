@@ -68,3 +68,43 @@ test('Auto uses matching closed lower candles with the same price rows as Fixed 
   const coarse = plugin.calculate(bars, { params: { ...config.params, source: 'chart' } });
   assert.notEqual(result.series[2].poc, coarse.series[2].poc);
 });
+
+test('calendar windows start at the requested chart-local minute and include the selected end date', async () => {
+  const { profileDateRange } = await import('./volume-profile-range.js');
+  const zone = 'Asia/Ho_Chi_Minh';
+  const now = Date.parse('2026-11-10T18:00:00Z');
+  const startTime = '08:07';
+  assert.deepEqual(profileDateRange({ rangeMode: 'days', daysBack: 5, startTime }, zone, now), {
+    from: Date.parse('2026-11-06T01:07:00Z'), to: Infinity,
+  });
+  assert.deepEqual(profileDateRange({ rangeMode: 'dates', dates: '5/11 - 6/11/2026', startTime }, zone, now), {
+    from: Date.parse('2026-11-05T01:07:00Z'), to: Date.parse('2026-11-07T01:07:00Z'),
+  });
+  assert.deepEqual(profileDateRange({ rangeMode: 'dates', dates: '5/11/2026', startTime }, zone, now), {
+    from: Date.parse('2026-11-05T01:07:00Z'), to: Date.parse('2026-11-06T01:07:00Z'),
+  });
+  assert.throws(() => profileDateRange({ rangeMode: 'dates', dates: '31/11/2026' }, zone, now));
+  assert.throws(() => profileDateRange({ rangeMode: 'dates', dates: '6/11/2026 - 5/11/2026' }, zone, now));
+});
+
+test('fixed lines use only the selected range and remain visible outside its dates', async () => {
+  const { createVolumeProfileBands } = await import('./volume-profile-bands.js');
+  const { buildVolumeProfile } = await import('./fixed-range-profile-model.js');
+  const middle = Date.UTC(2026, 10, 5, 8, 7);
+  const minute = 60_000, later = middle + 86400000;
+  const range = { from: middle, to: later };
+  const samples = [bar(middle - minute, 500, 500, 1000), bar(middle, 100, 104, 40),
+    bar(middle + minute, 103, 103, 100), bar(later, 200, 204, 1000)];
+  const bands = createVolumeProfileBands(() => ({ frame: '5m', minTick: 1, date: { range, samples } }));
+  const params = { rangeMode: 'dates', display: 'horizontal', rows: 4, valueArea: 75 };
+  const chartBars = [bar(later + minute, 50, 55, 99), bar(later + 6 * minute, 45, 50, 80)];
+  const profile = buildVolumeProfile(samples.slice(1, 3), new Map(), 1, { rowSize: 4, valueArea: 75 });
+  const expected = { vah: profile.vah, poc: profile.pocPrice, val: profile.val };
+  const output = bands.calculate(chartBars, { params });
+  assert.deepEqual(output.series, [expected, expected]);
+  assert.deepEqual(output.meta.horizontal, expected);
+  const begin = middle - 2 * minute;
+  const inside = [bar(begin - 5 * minute, 0, 1, 1), bar(begin, 1, 2, 1), ...chartBars];
+  const developing = bands.calculate(inside, { params: { ...params, display: 'developing' } });
+  assert.deepEqual(developing.series, [null, expected, null, null]);
+});
