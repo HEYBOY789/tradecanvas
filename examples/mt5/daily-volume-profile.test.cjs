@@ -38,3 +38,39 @@ test('empty calendar days do not use up the history count', async () => {
     [at('05T23:00'), 1, 1], [at('08T23:00'), 2, 2],
   ]);
 });
+
+test('hide only the current day high and low at the configured cutoff', async t => {
+  const { renderDayProfiles } = await model;
+  const bars = [bar('05T23:00', 99, 111, 101), bar('06T00:00', 102, 109, 106),
+    bar('06T23:00', 96, 115, 107), bar('07T00:00', 97, 114, 108)];
+  const profiles = [
+    { from: at('05T23:00'), to: at('06T23:00'), first: 0, last: 1, profile: { high: 111, low: 99, pocPrice: 102 }, stops: {} },
+    { from: at('06T23:00'), to: at('07T23:00'), first: 2, last: 3, profile: { high: 115, low: 96, pocPrice: 106 }, stops: {} },
+  ];
+  const viewport = { chartRect: { x: 0, y: 0, width: 360, height: 340 }, priceRange: { min: 91, max: 118 },
+    barWidth: 78, barSpacing: 12, offset: 0 };
+  const style = { lineWidths: [1] };
+  const options = { theme: { font: { family: 'Arial' }, background: '#1f1f1f' } };
+  const clock = t.mock.method(Date, 'now', () => at('07T12:00'));
+  const chart = { formatPrice: String, isReplayActive: () => false };
+  const strokes = [], labels = [];
+  const ctx = {
+    save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, moveTo() {}, lineTo() {},
+    setLineDash() {}, strokeText() {}, measureText(text) { return { width: text.length * 5 }; },
+    stroke() { strokes.push(this.strokeStyle); },
+    fillText(text) { labels.push(text); },
+  };
+  const settings = { showLabels: true, dhShow: true, dlShow: true, pocShow: true,
+    dhColor: 'high', dlColor: 'low', pocColor: 'poc', showCurrentDayHighLow: false };
+  const result = { meta: { data: bars, frame: '1h', profiles, settings } };
+  renderDayProfiles(ctx, result, viewport, style, options, chart);
+  assert.deepEqual(strokes, ['poc', 'high', 'low', 'poc']);
+  assert.ok(labels.includes('DH 111') && labels.includes('DL 99') && labels.includes('POC 106'));
+  assert.ok(!labels.includes('DH 115') && !labels.includes('DL 96'));
+
+  // A closed market may still be showing yesterday's newest candle.
+  clock.mock.mockImplementation(() => at('07T23:00'));
+  strokes.length = 0;
+  renderDayProfiles(ctx, result, viewport, style, options, chart);
+  assert.deepEqual(strokes, ['poc', 'high', 'low', 'poc', 'high', 'low']);
+});

@@ -72,8 +72,11 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
       await settings.locator('label').filter({ has: page.getByText('Kéo dài ' + level, { exact: true }) }).locator('select').selectOption(mode);
     }
     for (const level of ['DH', 'DL']) {
-      await settings.locator('label').filter({ hasText: 'Hiện ' + level }).getByRole('switch').click();
+      await settings.getByRole('switch', { name: 'Hiện ' + level, exact: true }).click();
     }
+    const showCurrentHighLow = settings.getByRole('switch', { name: 'Hiện DH/DL của ngày đang chạy', exact: true });
+    assert.equal(await showCurrentHighLow.getAttribute('aria-checked'), 'true');
+    await showCurrentHighLow.click();
     await settings.locator('[data-act="ok"]').click();
     await page.waitForFunction(() => {
       const chart = testGrid.getWidget(0).getChart();
@@ -91,7 +94,7 @@ test('Daily VP groups M1 data at the configured hour and saves separate extensio
       const item = testGrid.getWidget(0).getChart().getActiveIndicators().find(ind => ind.id === 'daily-volume-profile');
       return item?.params.dayStart === '23:07' && item.params.pocExtend === 'last' &&
         item.params.vahExtend === 'touch' && item.params.valExtend === 'none' &&
-        item.params.dhExtend === 'cross' && item.params.dlExtend === 'last';
+        item.params.dhExtend === 'cross' && item.params.dlExtend === 'last' && item.params.showCurrentDayHighLow === false;
     }, saved.id);
     await page.locator('.tcw-ind-legend-row[data-instance*="daily-volume-profile"] .tcw-ind-legend-name').click();
     await hours.waitFor();

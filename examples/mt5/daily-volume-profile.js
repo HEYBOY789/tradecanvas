@@ -25,7 +25,7 @@ const defaults = {
   profileOpacity: 35, vaOpacity: 65,
   upColor: '#4f91df', downColor: '#e2706b', vaUpColor: '#38b8c8', vaDownColor: '#ef6461',
   showPercentages: false, valueColor: '#e3e8f2', showBorder: false,
-  showLabels: true,
+  showLabels: true, showCurrentDayHighLow: true,
 };
 const inputs = {
   dayStart: { kind: 'text', label: 'Giờ bắt đầu ngày (múi giờ chart)' },
@@ -43,6 +43,7 @@ const inputs = {
   showPercentages: boolean('Hiện % Tăng/Giảm'), valueColor: color('Màu chữ %'),
   showBorder: boolean('Hiện viền ngoài'),
   showLabels: boolean('Hiện tên và giá của mức'),
+  showCurrentDayHighLow: boolean('Hiện DH/DL của ngày đang chạy'),
 };
 for (const [key, label, , ink, visible] of levels) {
   Object.assign(defaults, { [key + 'Show']: visible, [key + 'Extend']: 'none', [key + 'Color']: ink });
@@ -117,7 +118,7 @@ export function extensionIndex(data, after, price, mode, origin = data[after]?.c
   return -1;
 }
 
-function renderDayProfiles(ctx, { meta }, viewport, style, { theme }, chart) {
+export function renderDayProfiles(ctx, { meta }, viewport, style, { theme }, chart) {
   const { profiles, settings, data, frame } = meta;
   if (!profiles.length) return;
   const toY = priceToYMapper(viewport);
@@ -152,9 +153,12 @@ function renderDayProfiles(ctx, { meta }, viewport, style, { theme }, chart) {
     painted.push({ day, p, left, edge });
   }
   const labels = [];
+  const now = chart.isReplayActive() ? chart.getReplayProgress().until ?? data.at(-1).time : Date.now();
   for (const { day, p, left, edge } of painted) {
+    const hideHighLow = settings.showCurrentDayHighLow === false && day.from <= now && now < day.to;
     for (const [key, label, field] of levels) {
       if (!settings[key + 'Show']) continue;
+      if (hideHighLow && (key === 'dh' || key === 'dl')) continue;
       const price = p[field], y = toY(price);
       if (y < rect.y || y > rect.y + rect.height) continue;
       const end = day.stops[key];
