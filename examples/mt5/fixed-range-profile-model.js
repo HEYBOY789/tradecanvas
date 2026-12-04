@@ -72,9 +72,17 @@ function rowGrid(bars, minTick, options) {
     high = Math.max(high, bar.high);
   }
   if (!Number.isFinite(low) || !Number.isFinite(high) || high < low) return null;
+  const size = Math.max(1, Math.round(options.rowSize ?? 40));
+  if (minTick === null) {
+    // Indicators have candle prices but no symbol tick size in their calculation context.
+    const count = low === high ? 1 : Math.min(size, MAX_ROWS);
+    const width = (high - low) / count;
+    return { count, low, high, width, epsilon: 1e-9,
+      relativeRow: price => width > 0 ? (price - low) / width : 0,
+      edge: row => row === count ? high : low + row * width };
+  }
   const base = Math.floor(low / minTick + 1e-6);
   const span = Math.max(1, Math.ceil(high / minTick - 1e-6) - base);
-  const size = Math.max(1, Math.round(options.rowSize ?? 40));
   let ticksPerRow = size;
   if (options.rowMode !== 'ticks') {
     const smaller = Math.max(1, Math.floor(span / size));
@@ -85,17 +93,17 @@ function rowGrid(bars, minTick, options) {
   ticksPerRow = Math.max(ticksPerRow, Math.ceil(span / MAX_ROWS));
   const count = low === high ? 1 : Math.ceil(span / ticksPerRow);
   const edge = row => low === high ? low : (base + Math.min(row * ticksPerRow, span)) * minTick;
-  return { count, ticksPerRow, edge, low, high, base, minTick };
+  return { count, ticksPerRow, edge, low, high, base, minTick, width: ticksPerRow * minTick,
+    relativeRow: price => (price / minTick - base) / ticksPerRow, epsilon: 1e-6 / ticksPerRow };
 }
 
 // Keep a separate difference array for the rows entirely inside a candle.
 // Only its two edge rows need individual work when it spans many price rows.
 function addVolume(bar, grid, sums, fullRows) {
   if (!(bar.volume > 0)) return;
-  const { count, ticksPerRow, edge, base, minTick } = grid;
-  const relativeTicks = price => price / minTick - base;
-  const first = Math.min(count - 1, Math.max(0, Math.floor((relativeTicks(bar.low) + 1e-6) / ticksPerRow)));
-  const last = Math.min(count - 1, Math.max(first, Math.ceil((relativeTicks(bar.high) - 1e-6) / ticksPerRow) - 1));
+  const { count, edge, relativeRow, width, epsilon } = grid;
+  const first = Math.min(count - 1, Math.max(0, Math.floor(relativeRow(bar.low) + epsilon)));
+  const last = Math.min(count - 1, Math.max(first, Math.ceil(relativeRow(bar.high) - epsilon) - 1));
   if (first === last) {
     sums[first] += bar.volume;
     return;
@@ -103,7 +111,7 @@ function addVolume(bar, grid, sums, fullRows) {
   const density = bar.volume / (bar.high - bar.low);
   sums[first] += Math.max(0, edge(first + 1) - bar.low) * density;
   sums[last] += Math.max(0, bar.high - edge(last)) * density;
-  const full = ticksPerRow * minTick * density;
+  const full = width * density;
   fullRows[first + 1] += full;
   fullRows[last] -= full;
 }

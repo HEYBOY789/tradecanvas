@@ -13,6 +13,7 @@ import { installPivotVolumeProfile, pivotVolumeAlertItems } from './pivot-volume
 import { installFixedRangeColorFields, installFixedRangeProfile } from './fixed-range-profile.js';
 import { autoChartPatterns, autoPatternAlertItems } from './auto-chart-patterns.js';
 import { createGridControls } from './chart-grid-controls.js';
+import { volumeProfileBands } from './volume-profile-bands.js';
 
 const status = document.getElementById('status');
 const refreshInterval = 1000;
@@ -194,7 +195,7 @@ async function start() {
     intervalTyping: false,
     locale: 'vi',
     theme: 'dark',
-    plugins: [{ kind: 'indicator', plugin: supertrendPine }, { kind: 'indicator', plugin: autoChartPatterns }],
+    plugins: [supertrendPine, autoChartPatterns, volumeProfileBands].map(plugin => ({ kind: 'indicator', plugin })),
     trading: true,
     accountPanel: false,
     persistSettings: true,
