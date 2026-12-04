@@ -1,12 +1,13 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const plugin = import('./volume-profile-bands.js').then(({ createVolumeProfileBands }) => createVolumeProfileBands());
 
 const bar = (time, low, high, volume) => ({ time, low, high, open: low, close: high, volume });
 const bars = [bar(1, 100, 100, 10), bar(2, 100, 104, 40), bar(3, 102.5, 102.5, 25), bar(4, 100, 100, 100)];
 const config = { params: { period: 3, rows: 4, valueArea: 75 } };
 
 test('calculates the three levels from the trailing window at each candle', async () => {
-  const { volumeProfileBands } = await import('./volume-profile-bands.js');
+  const volumeProfileBands = await plugin;
   const result = volumeProfileBands.calculate(bars, config);
   assert.deepEqual(result.series, [null, null, { vah: 104, poc: 102.5, val: 101 }, { vah: 102, poc: 100.5, val: 100 }]);
   assert.deepEqual([...result.values], [[3, result.series[2]], [4, result.series[3]]]);
@@ -14,7 +15,7 @@ test('calculates the three levels from the trailing window at each candle', asyn
 });
 
 test('revising the live bar and appending a new one agrees with a full calculation', async () => {
-  const { volumeProfileBands } = await import('./volume-profile-bands.js');
+  const volumeProfileBands = await plugin;
   const revised = [...bars.slice(0, 3), bar(4, 103.5, 103.5, 100)];
   const before = volumeProfileBands.calculate(bars, config);
   const closed = before.series[2];
@@ -29,7 +30,7 @@ test('revising the live bar and appending a new one agrees with a full calculati
 });
 
 test('renders separate line widths and colors with an optional translucent fill', async () => {
-  const { volumeProfileBands } = await import('./volume-profile-bands.js');
+  const volumeProfileBands = await plugin;
   const strokes = [], fills = [];
   const ctx = {
     globalAlpha: 1, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, setLineDash() {},
@@ -46,4 +47,24 @@ test('renders separate line widths and colors with an optional translucent fill'
   fills.length = 0;
   volumeProfileBands.render(ctx, volumeProfileBands.calculate(bars, { params: { ...params, showFill: false } }), viewport, style);
   assert.deepEqual(fills, []);
+});
+
+test('Auto uses matching closed lower candles with the same price rows as Fixed Range', async () => {
+  const { createVolumeProfileBands } = await import('./volume-profile-bands.js');
+  const { buildVolumeProfile } = await import('./fixed-range-profile-model.js');
+  const lowerBars = new Map([
+    [2, { volume: 40, bars: [bar(2, 103.5, 103.5, 40)] }],
+    [3, { volume: 24, bars: [bar(3, 100, 100, 24)] }],
+    [4, { volume: 100, bars: [bar(4, 104, 104, 100)] }],
+  ]);
+  const minTick = .5;
+  const plugin = createVolumeProfileBands(() => ({ lowerBars, minTick }));
+  const used = new Map([[2, lowerBars.get(2).bars]]);
+  const result = plugin.calculate(bars, config);
+  for (let i = 2; i < bars.length; i++) {
+    const expected = buildVolumeProfile(bars.slice(i - 2, i + 1), used, minTick, { rowSize: 4, valueArea: 75 });
+    assert.deepEqual(result.series[i], { vah: expected.vah, poc: expected.pocPrice, val: expected.val });
+  }
+  const coarse = plugin.calculate(bars, { params: { ...config.params, source: 'chart' } });
+  assert.notEqual(result.series[2].poc, coarse.series[2].poc);
 });

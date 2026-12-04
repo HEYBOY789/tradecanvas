@@ -26,6 +26,11 @@ export function profileLowerFrame(frame, duration, available) {
   });
 }
 
+export function profileLowerPlan(frame, count, available) {
+  const lower = profileLowerFrame(frame, frameMs(frame) * count, available);
+  return lower ? { frame: lower, maxSpan: frameMs(lower) * MAX_PROFILE_BARS } : null;
+}
+
 export function groupLowerBars(bars, lower, frame) {
   const groups = new Map();
   let index = 0;
